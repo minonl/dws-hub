@@ -67,9 +67,16 @@ test('addEmoji（真发）：用解析后的 cid 调 +messages-add-emoji', async
   assert.match(add, /--emoji 收到/);
 });
 
-test('addEmoji（dry-run）：不解析、不出网，argv 里保持调用方原值', async () => {
+test('addEmoji：默认真发（不再看 DWS_HUB_ENABLE），会解析并调用 dws', async () => {
   resetLog();
-  const r = await addEmoji({ conversationId: 'uid_demo_0001', msgId: 'msgX==', emoji: '收到', bin: FAKE });
+  const r = await addEmoji({ conversationId: 'OPEN_ID_EXAMPLE', msgId: 'msgX==', emoji: '收到', bin: FAKE });
+  assert.equal(r.dry_run, undefined);
+  assert.ok(argvLog().some((l) => l.includes('+messages-add-emoji')), '默认真发必须调用 dws');
+});
+
+test('addEmoji（dryRun：预览）：不解析、不出网，argv 里保持调用方原值', async () => {
+  resetLog();
+  const r = await addEmoji({ conversationId: 'uid_demo_0001', msgId: 'msgX==', emoji: '收到', bin: FAKE, dryRun: true });
   assert.equal(r.ok, true);
   assert.equal(r.dry_run, true);
   assert.equal(argvLog().length, 0);

@@ -328,8 +328,11 @@ export async function replyInChain(store, { anchorId, refExtId, text, bin } = {}
     // ③ 完成：贴过 ing → 撤 ing + 贴 done；**短任务**（没贴过 ing）→ 两个都不贴（用户 2026-10-16 口径）
     const em = anchor.emoji || {};
     if (em.ing) {
-      await removeEmoji({ conversationId: em.ing.conversationId, msgId: em.ing.msgId, emoji: EMOJI.ing, bin });
-      await addEmoji({ conversationId: em.ack.conversationId, msgId: em.ack.msgId, emoji: EMOJI.done, bin });
+      // emoji 原语已改「默认真发」→ notify 自身仍是 dry-run 默认，这里显式跟随它（保持旧行为：
+      // 没真发 notify 就不该在群里贴表情）
+      const emojiDry = !isReal();
+      await removeEmoji({ conversationId: em.ing.conversationId, msgId: em.ing.msgId, emoji: EMOJI.ing, bin, dryRun: emojiDry });
+      await addEmoji({ conversationId: em.ack.conversationId, msgId: em.ack.msgId, emoji: EMOJI.done, bin, dryRun: emojiDry });
       setEmoji(store, anchorId, { done: { msgId: em.ack.msgId, at: new Date().toISOString() }, ing: null });
       res.emoji = 'ing→done';
     } else {
