@@ -2,7 +2,7 @@
 
 All notable changes to this project are documented here.
 
-## [0.2.1] — 2026-12-01
+## [0.2.2] — 2026-12-01
 
 **Emoji 单聊解析 + CLI 入口。** 修复「单聊里贴表情静默失败」的一类 id 空间错配。
 
@@ -15,6 +15,7 @@ All notable changes to this project are documented here.
 
 ### Fixed
 
+- 数字 `userId` 不再冒充 `openDingTalkId` 去查会话：直接给出可执行提示（单聊请传对端 openDingTalkId）。
 - 单聊事件里的 `conversationId` 实为**对端 openDingTalkId**，直接传给 `+messages-add-emoji`
   会报业务错误「会话标识解析结果为空」（调用方看起来像随机失败，实测 2026-12-01 灰度服务
   「收到」表情贴不上）。现在 `addEmoji`/`removeEmoji` 在真发前自动解析。
