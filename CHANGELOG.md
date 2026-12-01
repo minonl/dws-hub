@@ -2,6 +2,18 @@
 
 All notable changes to this project are documented here.
 
+## [0.2.3] — 2026-12-01
+
+**Emoji 默认真发（与 CLI 口径对齐）。**
+
+### Fixed
+
+- `addEmoji` / `removeEmoji` 不再看 `DWS_HUB_ENABLE`：表情是命令式动作，与 `send` / `ding` / `edit`
+  一致——**默认真发，只认显式 `dryRun`**。此前 CLI 真发、模块 API 静默 dry-run（灰度服务
+  「收到」贴不上，就是这个双口径 + 错误 id 空间叠加）。`forceReal` 仅保留兼容（已是默认语义）。
+- `notify` 仍在两处 emoji 调用里显式传 `dryRun: !isReal()`：notify 自身 dry-run 默认时，
+  不得在群里贴表情（行为不变）。
+
 ## [0.2.2] — 2026-12-01
 
 **Emoji 单聊解析 + CLI 入口。** 修复「单聊里贴表情静默失败」的一类 id 空间错配。

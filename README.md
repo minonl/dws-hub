@@ -90,6 +90,8 @@ Core configuration and design notes: [docs/design.md](docs/design.md) (the most 
 - `notify` is **dry-run by default**; `DWS_HUB_ENABLE=1` (or `--send`) really sends.
   Dry-run still writes one delivery-ledger row and, with `--needs-decision`, creates an anchor; it prints a JSON receipt.
 - `send` / `emoji` / `ding` / `edit` **send for real by default**; pass `--dry-run` to preview.
+  The **module API matches the CLI**: `addEmoji` / `removeEmoji` no longer consult `DWS_HUB_ENABLE`
+  (that switch belongs to `notify` only), so a service that imports them cannot silently dry-run.
 - `emoji` (and any conversation-scoped command) accepts either an `openConversationId` (`cid…`) or a
   **1:1 peer `openDingTalkId`** — the latter is resolved via `chat +conversation-info` before sending.
   Passing a peer id straight to `dws` yields the opaque business error 「会话标识解析结果为空」.

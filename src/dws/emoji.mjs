@@ -15,7 +15,7 @@
  * | 处理完成 | `撒花` | 新语义（`Done` 已被「评审通过」占用，不复用） |
  * ⚠️ 名字可经环境变量覆盖，**改动后必须肉眼复核渲染**。
  */
-import { dwsJson, isReal } from './dws.mjs';
+import { dwsJson } from './dws.mjs';
 import { conversationInfoByPeer } from './query.mjs';
 
 export const EMOJI = {
@@ -77,7 +77,12 @@ export async function resolveConversation({ conversationId, bin } = {}) {
  */
 export async function addEmoji({ forceReal = false, conversationId, msgId, emoji, bin, dryRun = false } = {}) {
   if (!conversationId || !msgId || !emoji) return missingArgs();
-  if (dryRun || (!forceReal && !isReal())) {
+  // ⚠️ 2026-12-01 口径修正：**表情是命令式动作**，与 `send` / `ding` / `edit` 一致——默认真发，
+  //    只认显式 `dryRun`。历史实现额外看了 `isReal()`（notify 的安全开关），导致 CLI 真发、
+  //    模块 API 静默 dry-run，能力层自己两套语义（灰度服务「收到」贴不上就是这么来的）。
+  //    `forceReal` 保留只为旧调用方兼容（语义已是默认，不再需要）。
+  void forceReal;
+  if (dryRun) {
     const args = buildEmojiArgs('add', { conversationId, msgId, emoji });
     return { ok: true, dry_run: true, action: 'add', emoji, msg_id: msgId, argv: args, data: null, raw: { dry_run: true, argv: args } };
   }
@@ -94,7 +99,8 @@ export async function addEmoji({ forceReal = false, conversationId, msgId, emoji
 /** 移除某条消息上的某个表情（用于「ing → done」的状态切换）。 */
 export async function removeEmoji({ forceReal = false, conversationId, msgId, emoji, bin, dryRun = false } = {}) {
   if (!conversationId || !msgId || !emoji) return missingArgs();
-  if (dryRun || (!forceReal && !isReal())) {
+  void forceReal; // 同 addEmoji：默认真发，只认显式 dryRun
+  if (dryRun) {
     const args = buildEmojiArgs('remove', { conversationId, msgId, emoji });
     return { ok: true, dry_run: true, action: 'remove', emoji, msg_id: msgId, argv: args, data: null, raw: { dry_run: true, argv: args } };
   }
@@ -105,7 +111,8 @@ export async function removeEmoji({ forceReal = false, conversationId, msgId, em
   return { ...r, ok: r.ok, action: 'remove', emoji, msg_id: msgId, conversation_id: conv.conversationId, resolved_conversation: conv.resolved };
 }
 
-export const TRUTHY = isReal;
+// `TRUTHY` 历史上就是 `isReal()` 的别名（已无内部使用）；保留导出只为兼容外部调用。
+export { isReal as TRUTHY } from './dws.mjs';
 
 // ── CLI（2026-11-06 补：供 skill/脚本直接调用）────────────────────────────
 //
