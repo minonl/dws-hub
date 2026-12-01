@@ -553,3 +553,33 @@ export async function atMe({ days = 7, pageAll = true, senders, chatId, bin } = 
     stopReason,
   };
 }
+
+/**
+ * 单聊会话解析：**openDingTalkId → openConversationId**（2026-12-01 实证）
+ *
+ * 为什么需要：事件流/单聊的 `scope`/`conversationId` 是**对端 openDingTalkId**，
+ * 而 `+messages-add-emoji` / `+chat-messages` 这类接口**只认 openConversationId**；
+ * 直接把对端 id 透传会得到业务错误「会话标识解析结果为空」——调用方看着像随机失败，
+ * 实际是 id 空间用错。本函数把解析收敛到能力层，调用方**不必知道**这层差异。
+ *
+ * @param {{openDingTalkId: string, bin?: string}} o
+ * @returns {Promise<{openConversationId: string, title?: string, singleChat?: boolean, raw: object}>}
+ */
+export async function conversationInfoByPeer({ openDingTalkId, bin } = {}) {
+  const id = String(openDingTalkId ?? '').trim();
+  if (!id) badRequest('conversationInfoByPeer：缺 openDingTalkId');
+  const d = unwrapMapped(
+    await dwsJson(['chat', '+conversation-info', '--open-dingtalk-id', id, '--format', 'json'], { bin }),
+    'chat +conversation-info',
+  );
+  const info = d?.result?.conversationInfo ?? d?.conversationInfo ?? d?.data?.result?.conversationInfo ?? null;
+  const cid = info?.openConversationId;
+  if (!cid) {
+    const err = new Error(`会话解析失败：${id} 查不到单聊会话（无 openConversationId）`);
+    err.code = 3;
+    err.retryable = false;
+    err.data = d;
+    throw err;
+  }
+  return { openConversationId: cid, title: info?.title, singleChat: info?.singleChat, raw: info };
+}
