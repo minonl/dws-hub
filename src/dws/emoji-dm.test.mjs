@@ -82,3 +82,12 @@ test('缺参：返回 E_MISSING_ARG（不 spawn）', async () => {
   assert.equal(r.code, 'E_MISSING_ARG');
   assert.equal(argvLog().length, 0);
 });
+
+test('resolveConversation：数字 userId 给出可执行提示（不冒充 openDingTalkId）', async () => {
+  resetLog();
+  await assert.rejects(
+    () => resolveConversation({ conversationId: '100001', bin: FAKE }),
+    /数字 userId/,
+  );
+  assert.equal(argvLog().length, 0, '不应把 userId 透传给 +conversation-info');
+});

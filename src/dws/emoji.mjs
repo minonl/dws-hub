@@ -55,6 +55,17 @@ export async function resolveConversation({ conversationId, bin } = {}) {
   if (!raw) return { conversationId: raw, resolved: false };
   if (looksLikeConversationId(raw)) return { conversationId: raw, resolved: false };
   // 非 cid 形态 = 对端 openDingTalkId（单聊）→ 解析成 openConversationId
+  // ⚠️ 数字 userId **不是** openDingTalkId：`+conversation-info` 只吃 openDingTalkId，
+  //    直接传会得到 dws 的校验错误「expectedType: current_d_openDingTalkId」。
+  //    这里提前给出可执行的提示（否则调用方只看到一串 validation 细节）。
+  if (/^\d{6,}$/.test(raw)) {
+    const err = new Error(
+      `会话标识 ${raw} 是数字 userId，无法解析成 openConversationId；单聊请传对端 openDingTalkId（消息/通讯录结果里的 openDingTalkId 原值）`,
+    );
+    err.code = 2;
+    err.retryable = false;
+    throw err;
+  }
   const info = await conversationInfoByPeer({ openDingTalkId: raw, bin });
   return { conversationId: info.openConversationId, resolved: true, peerOpenId: raw };
 }
