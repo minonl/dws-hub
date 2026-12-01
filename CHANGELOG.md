@@ -2,6 +2,23 @@
 
 All notable changes to this project are documented here.
 
+## [0.2.1] — 2026-12-01
+
+**Emoji 单聊解析 + CLI 入口。** 修复「单聊里贴表情静默失败」的一类 id 空间错配。
+
+### Added
+
+- `dws-hub emoji add|remove --conversation-id <cid|单聊 openDingTalkId> --msg-id <openMsgId> [--emoji 收到] [--send]`
+  —— CLI 入口（缺省 dry-run，`--send` 才真贴），与 `notify` 同口径。
+- `query.conversationInfoByPeer()` / `emoji.resolveConversation()`：非 `cid…` 形态的会话标识
+  **自动解析**成 `openConversationId`（`chat +conversation-info --open-dingtalk-id`）。
+
+### Fixed
+
+- 单聊事件里的 `conversationId` 实为**对端 openDingTalkId**，直接传给 `+messages-add-emoji`
+  会报业务错误「会话标识解析结果为空」（调用方看起来像随机失败，实测 2026-12-01 灰度服务
+  「收到」表情贴不上）。现在 `addEmoji`/`removeEmoji` 在真发前自动解析。
+
 ## [0.2.0] — 2026-11-27
 
 **Service reliability.** Consolidates the 0.1.7–0.1.11 patch series (those versions were published

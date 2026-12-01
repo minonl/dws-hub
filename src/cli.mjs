@@ -907,6 +907,8 @@ function usage() {
   dws-hub stream-status [--json]     长连接生效状态（消费方据此停/启兜底）
   dws-hub health [--reconnect]
   dws-hub ding-log [--since 2026-11-09] [--consumer <n>] [--limit 50] [--json]   强提醒台账（每次通知一行）
+  dws-hub emoji add|remove --conversation-id <cid|单聊 openDingTalkId> --msg-id <openMsgId> [--emoji 收到] [--dry-run]
+                 # 单聊对端 id 自动解析成 openConversationId；默认真发，--dry-run 只预览
   dws-hub scan status|run|coverage [since]|prune   全量扫描（入库/覆盖审计/清理）
   dws-hub topic add|link|list|show|feed|reply|recall|status|auto|watch   主题聚合
   dws-hub service install|uninstall|status   常驻服务（launchd / systemd --user）

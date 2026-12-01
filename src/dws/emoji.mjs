@@ -16,6 +16,7 @@
  * ⚠️ 名字可经环境变量覆盖，**改动后必须肉眼复核渲染**。
  */
 import { dwsJson, isReal } from './dws.mjs';
+import { conversationInfoByPeer } from './query.mjs';
 
 export const EMOJI = {
   ack: process.env.DWS_HUB_EMOJI_ACK || '收到',
@@ -35,35 +36,62 @@ function missingArgs() {
   return { ok: false, code: 'E_MISSING_ARG', error: 'missing_args', data: null, raw: null };
 }
 
+/** 会话 id 形态判定：`openConversationId` 恒以 `cid` 开头（群聊与单聊都一样）。 */
+export function looksLikeConversationId(v) {
+  return /^cid/i.test(String(v ?? '').trim());
+}
+
+/**
+ * 把「调用方手里的会话标识」归一成 `openConversationId`。
+ *
+ * ⚠️ 为什么必须有（2026-12-01 事故）：单聊事件里的 `conversationId` 是**对端 openDingTalkId**，
+ *    直接喂给 `+messages-add-emoji` → `会话标识解析结果为空`（业务错误，看起来像随机失败）。
+ *    解析放在能力层：调用方给 userId 也能用，**未来同类调用不会再踩**。
+ *
+ * @returns {Promise<{conversationId: string, resolved: boolean, peerOpenId?: string}>}
+ */
+export async function resolveConversation({ conversationId, bin } = {}) {
+  const raw = String(conversationId ?? '').trim();
+  if (!raw) return { conversationId: raw, resolved: false };
+  if (looksLikeConversationId(raw)) return { conversationId: raw, resolved: false };
+  // 非 cid 形态 = 对端 openDingTalkId（单聊）→ 解析成 openConversationId
+  const info = await conversationInfoByPeer({ openDingTalkId: raw, bin });
+  return { conversationId: info.openConversationId, resolved: true, peerOpenId: raw };
+}
+
 /**
  * 给某条消息贴表情。
- * `--msg-id` = **消息 id**（形如 `msgXXX==`）；`--conversation-id` = 会话 id。
+ * `--msg-id` = **消息 id**（形如 `msgXXX==`）；`--conversation-id` = 会话 id（也接受单聊对端 openDingTalkId，自动解析）。
  * `dryRun`：只返回将执行的 argv，**不 spawn**（CLI `--dry-run` 零出网）。
  */
 export async function addEmoji({ forceReal = false, conversationId, msgId, emoji, bin, dryRun = false } = {}) {
   if (!conversationId || !msgId || !emoji) return missingArgs();
-  const args = buildEmojiArgs('add', { conversationId, msgId, emoji });
   if (dryRun || (!forceReal && !isReal())) {
+    const args = buildEmojiArgs('add', { conversationId, msgId, emoji });
     return { ok: true, dry_run: true, action: 'add', emoji, msg_id: msgId, argv: args, data: null, raw: { dry_run: true, argv: args } };
   }
+  const conv = await resolveConversation({ conversationId, bin });
+  const args = buildEmojiArgs('add', { conversationId: conv.conversationId, msgId, emoji });
   const r = await dwsJson(args, { bin });
   // ⚠️ 返回体恒为 `result: {}`（无法据以判成败）→ 只记意图，成败由**肉眼**确认（知识 ②）
   // ⚠️ **保留 dwsJson 完整信封**（ok/data/raw/code）：压平成 `raw: r.data` 会让上层
   //    classifyDwsFailure 读不到 `data.error.type` → 鉴权失败误判 3/E_DWS_FAILED（契约要 4/E_AUTH）、
   //    spawn_error/timeout 误判 3（契约要 5/E_INTERNAL），且 message 退化成 `[object Object]`。
-  return { ...r, ok: r.ok, action: 'add', emoji, msg_id: msgId };
+  return { ...r, ok: r.ok, action: 'add', emoji, msg_id: msgId, conversation_id: conv.conversationId, resolved_conversation: conv.resolved };
 }
 
 /** 移除某条消息上的某个表情（用于「ing → done」的状态切换）。 */
 export async function removeEmoji({ forceReal = false, conversationId, msgId, emoji, bin, dryRun = false } = {}) {
   if (!conversationId || !msgId || !emoji) return missingArgs();
-  const args = buildEmojiArgs('remove', { conversationId, msgId, emoji });
   if (dryRun || (!forceReal && !isReal())) {
+    const args = buildEmojiArgs('remove', { conversationId, msgId, emoji });
     return { ok: true, dry_run: true, action: 'remove', emoji, msg_id: msgId, argv: args, data: null, raw: { dry_run: true, argv: args } };
   }
+  const conv = await resolveConversation({ conversationId, bin });
+  const args = buildEmojiArgs('remove', { conversationId: conv.conversationId, msgId, emoji });
   const r = await dwsJson(args, { bin });
   // 同 addEmoji：保留完整信封（data/raw/code），让 CLI 能按契约分类失败。
-  return { ...r, ok: r.ok, action: 'remove', emoji, msg_id: msgId };
+  return { ...r, ok: r.ok, action: 'remove', emoji, msg_id: msgId, conversation_id: conv.conversationId, resolved_conversation: conv.resolved };
 }
 
 export const TRUTHY = isReal;
