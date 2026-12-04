@@ -58,16 +58,20 @@ dws-hub guide ding       # DING: when/how, and why it is not @
 dws-hub guide at         # @: ≤3 people, public visibility only
 ```
 
+Decide by **intent first, headcount second** (headcount only decides whether @ is allowed):
+
 | Scenario | Channel | Command |
 |---|---|---|
-| ≥3 people need to be reached | DING each person | `dws-hub ding send --to <openId> --type app --content "…"` |
-| ≤3 people, must be public | group message + @ | `dws-hub send group … --at <openId>` |
+| Must reach the person (duty / incident / chase) | DING each person — 1 or 15 alike | `dws-hub ding send --to <openId> --type app --content "…"` |
+| Must be public, name ≤3 people | group message + @ | `dws-hub send group … --at <openId>` |
+| Must be public, but reach >3 people | group message (no @), optionally + DING | `dws-hub send group … --text "…"` |
 | Just record / discuss | group message, no @ | `dws-hub send group … --text "…"` |
 | Can be handled later | todo | `dws-hub todo add --text "…"` |
 
-Never mass-@ a roster (other group members get N notifications). `--ai-tag=false` is a request,
-not proof: read-back may still show `messageAiSendFlag: DWS` — say "cannot confirm" rather than
-promising the AI badge is gone.
+Hard gate: one message with >3 `--at` is rejected (`E_MENTION_BUDGET`); 4–10 need an explicit
+`--allow-many-at`; >10 is always rejected. Never mass-@ a roster (other group members get N
+notifications). `--ai-tag=false` is a request, not proof: read-back may still show
+`messageAiSendFlag: DWS` — say "cannot confirm" rather than promising the AI badge is gone.
 
 ## 2. Send
 

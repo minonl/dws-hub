@@ -2,6 +2,29 @@
 
 All notable changes to this project are documented here.
 
+## [0.4.0] — 2026-12-04
+
+**多 @ 硬闸 + guide 判据重写（3 人 grill 后的 REVISE 取舍，1/3 项）。**
+
+### Added
+
+- `send group` / `send chat` 的 **@ 人数硬闸**：
+  - ≤3 人正常；
+  - 4~10 人默认拒绝（`E_MENTION_BUDGET`），需 `--allow-many-at` 显式放行，信封回显 `manyAtOverride`；
+  - >10 人永久拒绝（`E_TOO_MANY_MENTIONS`），批量通知走 DING。
+  事故形态是「一条消息 15 个 `--at`」，所以闸放在发送入口，不再只靠文档。
+
+### Changed
+
+- `guide` 判据改为**先意图、后人数**：必须确保本人收到 → DING（1/15 人一样）；公开可见 → 群消息；
+  可稍后 → 待办。人数只决定「能不能 @」。
+- 修 `guide at` 的嵌套占位符 bug（`<@<openId>>` → `<@openId>`）。
+- `guide` 新增漂移守卫测试：禁止嵌套占位符、禁止旧的 `1~3 人` / `≥3 人` 矛盾表述。
+
+### 未包含（下一版）
+
+- 批量 DING（`ding send --to-list`）与 `contact search`：见 2/4 项，单独提交。
+
 ## [0.3.1] — 2026-12-04
 
 **修复直发 DING 的两个验收缺陷（3 agent 实测发现）。**
