@@ -77,10 +77,10 @@ const db = process.env.DWS_HUB_DB || undefined;
  */
 const SEND_SUBS = ['dm', 'group', 'reply', 'chat'];
 const EMOJI_SUBS = ['add', 'remove'];
-const SUB_BOOL_FLAGS = new Set(['direct', 'json', 'dry-run', 'allow-cost']);
+const SUB_BOOL_FLAGS = new Set(['direct', 'json', 'dry-run', 'allow-cost', 'allow-many-at']);
 const SEND_ALLOWED = new Set([
   'to', 'to-kind', 'group', 'chat-id', 'conversation-id', 'ref-msg-id', 'direct',
-  'text', 'at', 'title', 'uuid', 'as', 'json', 'dry-run', 'bin',
+  'text', 'at', 'title', 'uuid', 'as', 'json', 'dry-run', 'bin', 'allow-many-at',
 ]);
 const EMOJI_ALLOWED = new Set(['conversation-id', 'msg-id', 'emoji', 'json', 'dry-run', 'bin']);
 /** 必须带值的 flag（其余 flag 未给值时按布尔处理）。缺值 → E_MISSING_VALUE（**绝不**降级成 `true`）。 */
@@ -228,6 +228,33 @@ function assertPaired(text, ats) {
   }
 }
 
+/**
+ * 单条群消息 @ 人数预算（2026-12-04 事故：一条消息里逐个 @ 15 人）。
+ *
+ * 事故形态是「一条消息 N 个 --at」，所以硬闸放在发送入口而不是只写文档。
+ *   · ≤3：正常（公开点名的合理范围）
+ *   · 4~10：默认拒绝；`--allow-many-at` 显式放行（信封回显 manyAtOverride）
+ *   · >10：永久拒绝（拆成多条只会更刷屏，批量通知走 DING）
+ */
+const MENTION_BUDGET = 3;
+const MENTION_HARD_MAX = 10;
+
+function assertMentionBudget(a, ats, ctx) {
+  const n = ats.length;
+  if (n <= MENTION_BUDGET) return null;
+  if (n > MENTION_HARD_MAX) {
+    throw new CliError('E_TOO_MANY_MENTIONS', `${ctx} 单条消息 @ 了 ${n} 人（硬上限 ${MENTION_HARD_MAX}）`, {
+      hint: `批量通知请逐人 DING（先看 dws-hub guide ding）；不要拆成多条 @，那只会更刷屏`,
+    });
+  }
+  if (a['allow-many-at'] !== true) {
+    throw new CliError('E_MENTION_BUDGET', `${ctx} 单条消息 @ 了 ${n} 人（超过 ${MENTION_BUDGET} 人）`, {
+      hint: `批量通知请改用 DING（dws-hub guide ding）；确需公开点名 ${n} 人时加 --allow-many-at 显式放行（>${MENTION_HARD_MAX} 仍禁止）`,
+    });
+  }
+  return n;
+}
+
 /** openDingTalkId 形态的**保守**启发式：只认强特征，避免误伤普通 userId。 */
 function looksLikeOpenId(v) {
   const s = String(v || '');
@@ -259,7 +286,7 @@ function looksLikeOpenDingTalkId(v) {
 
 function planDm(a, bin) {
   assertAbsent(a, ['group', 'chat-id', 'conversation-id', 'ref-msg-id', 'title'], 'send dm');
-  assertAbsent(a, ['at'], 'send dm（单聊无「群成员 @」）');
+  assertAbsent(a, ['at', 'allow-many-at'], 'send dm（单聊无「群成员 @」）');
   assertAbsent(a, ['direct'], 'send dm（--direct 只用于 send reply）');
   const as = enumArg(a, 'as', ['user', 'bot'], 'user');
   if (as === 'bot') throw new CliError('E_CONFLICT', '--as bot 只允许用于 send reply', { hint: '群/单聊/会话发送固定 user 身份' });
@@ -291,10 +318,11 @@ function planGroup(a, bin) {
   const text = needStr(a, 'text', '--text');
   const ats = expandAt(a.at);
   assertPaired(text, ats);
+  const manyAt = assertMentionBudget(a, ats, 'send group');
   const title = optStr(a, 'title');
   const uuid = uuidArg(a, 'send');
   return {
-    command: 'send.group', conversationId: group, uuid,
+    command: 'send.group', conversationId: group, uuid, manyAt,
     messageIdOf: (r) => extractMessageId(r),
     invoke: ({ dryRun }) => sendGroup(group, text, ats, { bin, uuid, title, dryRun }),
   };
@@ -308,9 +336,10 @@ function planChat(a, bin) {
   const text = needStr(a, 'text', '--text');
   const ats = expandAt(a.at);
   assertPaired(text, ats);
+  const manyAt = assertMentionBudget(a, ats, 'send chat');
   const uuid = uuidArg(a, 'chat');
   return {
-    command: 'send.chat', conversationId: chatId, uuid,
+    command: 'send.chat', conversationId: chatId, uuid, manyAt,
     messageIdOf: (r) => extractMessageId(r),
     invoke: ({ dryRun }) => sendChat(chatId, text, { ats, bin, uuid, dryRun }),
   };
@@ -318,7 +347,7 @@ function planChat(a, bin) {
 
 function planReply(a, bin) {
   assertAbsent(a, ['group', 'chat-id', 'title'], 'send reply');
-  assertAbsent(a, ['at'], 'send reply（接口自动 @ 被回复人）');
+  assertAbsent(a, ['at', 'allow-many-at'], 'send reply（接口自动 @ 被回复人）');
   // `--direct` 的 `--to` 固定按 openDingTalkId 透传（sendReply → --open-dingtalk-id）⇒ `--to-kind` 无意义
   assertAbsent(a, ['to-kind'], 'send reply（--direct 的 --to 固定按 openDingTalkId）');
   const refId = needStr(a, 'ref-msg-id', '--ref-msg-id');
@@ -664,7 +693,13 @@ async function runSendEmoji(ns, rest) {
     //    未设该变量的宿主（后台服务 / cron）会把**所有发送变成 dry-run 假成功**。
     const dryRun = a['dry-run'] === true;
     const r = await plan.invoke({ dryRun });
-    return settleSend({ plan, r, bin, json, dryRun, base: { conversationId: plan.conversationId } });
+    return settleSend({
+      plan, r, bin, json, dryRun,
+      base: {
+        conversationId: plan.conversationId,
+        ...(plan.manyAt ? { manyAtOverride: plan.manyAt } : {}),
+      },
+    });
   } catch (e) {
     return settleSendError(e, json);
   }
@@ -951,7 +986,8 @@ function usage() {
   dws-hub read chat  --conversation-id <cid> [--limit N] [--start <时间>] [--end <时间>] [--order asc|desc] [--page-all]
   dws-hub read search --query <关键词> [--group <群名>] [--conversation-id <cid>] [--days N] [--all-time] [--limit N] [--at-me]
   dws-hub send dm    --to <id> [--to-kind user|open] --text <正文> [--uuid k] [--json] [--dry-run]
-  dws-hub send group --group <cid> --text <正文> [--at <openId>…] [--title 标题] [--uuid k] [--json] [--dry-run]
+  dws-hub send group --group <cid> --text <正文> [--at <openId>…] [--allow-many-at] [--title 标题] [--uuid k] [--json] [--dry-run]
+      （单条 @ >3 人：默认拒绝 E_MENTION_BUDGET；4~10 需 --allow-many-at；>10 永久禁止）
   dws-hub send reply --ref-msg-id <msgId> --text <正文> (--conversation-id <cid> | --direct [--to <openId>]) [--as user|bot] [--uuid k] [--json] [--dry-run]
   dws-hub send chat  --chat-id <cid> --text <正文> [--at <openId>…] [--uuid k] [--json] [--dry-run]
   dws-hub emoji add|remove --conversation-id <cid> --msg-id <msgId> [--emoji 撒花] [--json] [--dry-run]

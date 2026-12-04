@@ -18,18 +18,21 @@ export const GUIDE_TOPICS = Object.freeze(['ding', 'at', 'send', 'notify']);
 
 const OVERVIEW = `dws-hub guide —— 通道语义速查（给 agent 看）
 
-一句话判据：
-  公开可见  → 群消息（默认不要 @）；确保本人收到 → DING；可稍后跟进 → 待办。
+一句话判据（先判意图，再判人数）：
+  必须确保本人收到 → DING；需要公开可见/留痕 → 群消息；可稍后跟进 → 待办。
+  人数只决定「能不能 @」，不决定通道。
 
 决策表：
-  | 场景                         | 通道            | 命令                                                        |
-  | 3 人以上批量通知             | DING 逐人       | dws-hub ding send --to <openId> --type app --content "..."   |
-  | 1~3 人且必须公开可见         | 群消息 + @      | dws-hub send group --group <cid> --text "<@openId> ..." --at <openId> |
-  | 只需要留痕、不需要提醒       | 群消息（不 @）  | dws-hub send group --group <cid> --text "..."                |
-  | 可稍后处理、要能追踪完成     | 待办            | dws-hub todo add --text "..." --due <ISO>                    |
+  | 场景                                 | 通道                                | 命令                                                          |
+  | 必须确认本人收到（值班/故障/催办）   | DING 逐人（1 人或 15 人都一样）     | dws-hub ding send --to <openId> --type app --content "..."     |
+  | 需公开可见/留痕，要点名 ≤3 人        | 群消息 + @                          | dws-hub send group --group <cid> --text "<@openId> ..." --at <openId> |
+  | 需公开可见，但要触达 >3 人           | 群消息（不 @）；必要时叠加逐人 DING | dws-hub send group --group <cid> --text "..."                  |
+  | 只需留痕/讨论                        | 群消息（不 @）                      | dws-hub send group --group <cid> --text "..."                  |
+  | 可稍后处理、要能追踪完成             | 待办                                | dws-hub todo add --text "..." --due <ISO>                      |
 
 硬规则：
-  - 不要把一个名单逐个 <@openId> 塞进同一条群消息（3 人以上禁止逐个 @）。
+  - 单条消息 @ 超过 3 人会被 CLI 拒绝（E_MENTION_BUDGET）；4~10 需 --allow-many-at 显式放行，>10 永久禁止。
+  - 不要把一个名单逐个 <@openId> 塞进同一条群消息。
   - 用户说「ding 一下 / 发 ding / 别 @」= DING 强提醒，不是「@ 人」。
 
 细看：dws-hub guide ding | at | send | notify
@@ -39,11 +42,11 @@ const DING = `dws-hub guide ding —— DING（强提醒）
 
 是什么：给指定的人发应用内强提醒，逐人触达，不依赖群、不在群里刷屏。
 什么时候用：
-  - 需要确保本人看到（值班通知、线上问题、今天必须响应的事）
-  - 通知对象 ≥3 人：逐人 DING，而不是在群里逐个 @
+  - 必须确保本人收到（值班通知、线上问题、今天必须响应的事）——1 人或 15 人都逐人 DING
+  - 群里要触达 >3 人时，除了「群消息不 @」留痕，还要逐人 DING 才算送到
 不要用：
   - 只是留个记录 / 可稍后处理 → 待办
-  - 需要公开讨论 → 群消息；只有 ≤3 人且必须公开可见时才 @
+  - 需要公开讨论 → 群消息（≤3 人可 @，>3 人不 @）
 
 命令：
   dws-hub ding send --to <openDingTalkId> --content "正文" --type app
@@ -56,17 +59,19 @@ const DING = `dws-hub guide ding —— DING（强提醒）
 
 const AT = `dws-hub guide at —— @（群里点名）
 
-适用面：≤3 人，且必须公开可见（例如「@A 这条 MR 看下」）。
+适用面：≤3 人，且必须公开可见（例如「@A 这条 MR 看下」）；>3 会被 CLI 拒绝。
 
 命令：
-  dws-hub send group --group <cid> --text "<@<openId>> 正文" --at <openId>
+  dws-hub send group --group <cid> --text "<@openId> 正文" --at <openId>
 
 渲染条件（缺一不可）：
-  - 正文里有 <@openDingTalkId> 占位符
+  - 正文里有 <@openId> 占位符（只写一层尖括号，不要嵌套）
   - --at 传同一个 openDingTalkId
 
 坑：
+  - 单条 >3 人：E_MENTION_BUDGET；4~10 加 --allow-many-at 才放行，>10 永久禁止
   - 名单逐个 @（15 人）会让群里其他同事被动收 15 次提醒；批量通知改用 DING
+  - 对象必须在该群；不在群 → 群消息（不 @）+ 私聊/DING
   - 显示名可能和名单不一致（花名 / 曾用名，如 杨戴铭→刘鑫、安炜杰→炜杰）；
     发前用 userId 核对，别只看显示名
 `;
