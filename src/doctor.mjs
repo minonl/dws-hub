@@ -13,7 +13,20 @@ import { dataRoot, dbPath, ENV, followsPath } from './config.mjs';
 import { RUN_ENTRY, launcherPath, status as serviceStatus } from './service/install.mjs';
 import { lockPath } from './service/lock.mjs';
 
-const PKG = JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'package.json'), 'utf8'));
+const PKG_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
+const PKG = JSON.parse(readFileSync(join(PKG_ROOT, 'package.json'), 'utf8'));
+
+/**
+ * 已安装的技能副本是否包含当前版本的关键约定（2026-12-04 事故：
+ * 规则/guide 已合并，但 `~/.agents/skills/dws-hub/SKILL.md` 还是旧副本，
+ * 下一个 agent 运行时根本读不到）。
+ */
+export function skillCopyFresh(text) {
+  const t = String(text || '');
+  // 安装副本有两种形态：包内技能（含 E_MENTION_BUDGET）或 yan 侧薄技能（含 R1.18）——
+  // 只要带 guide 入口 + 任一硬闸标记，就说明是「含本次改动」的副本。
+  return t.includes('dws-hub guide') && (t.includes('R1.18') || t.includes('E_MENTION_BUDGET'));
+}
 
 /** 读「服务单元」里的环境变量（SSOT：服务实际生效的那份，而不是当前 shell）。 */
 export function unitEnv() {
@@ -169,6 +182,30 @@ export function doctor({ env = process.env } = {}) {
       `running=${runningVersion} package=${PKG.version}`,
       '升级后需重启服务：dws-hub service install',
     );
+  }
+
+  // 7.9) 已安装技能副本是否跟得上包版本（防「规则改了但 agent 读不到」）
+  const skillCandidates = [
+    join(homedir(), '.agents', 'skills', 'dws-hub', 'SKILL.md'),
+    join(homedir(), '.config', 'opencode', 'skills', 'dws-hub', 'SKILL.md'),
+  ];
+  const installedSkill = skillCandidates.find((p) => existsSync(p)) || null;
+  if (installedSkill) {
+    let text = '';
+    try {
+      text = readFileSync(installedSkill, 'utf8');
+    } catch {
+      /* 读不到按过期处理 */
+    }
+    const fresh = skillCopyFresh(text);
+    add(
+      'skill-copy',
+      fresh,
+      fresh ? installedSkill : `${installedSkill} 未包含 guide / 多@硬闸（副本过期）`,
+      `同步技能副本：cp -L ${join(PKG_ROOT, 'skills', 'dws-hub', 'SKILL.md')} ${installedSkill}（或重新渲染 persona）`,
+    );
+  } else {
+    add('skill-copy', true, '未发现 ~/.agents/skills/dws-hub（跳过）');
   }
 
   // 8) 服务
