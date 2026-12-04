@@ -21,9 +21,21 @@ All notable changes to this project are documented here.
 - 修 `guide at` 的嵌套占位符 bug（`<@<openId>>` → `<@openId>`）。
 - `guide` 新增漂移守卫测试：禁止嵌套占位符、禁止旧的 `1~3 人` / `≥3 人` 矛盾表述。
 
-### 未包含（下一版）
+### Added（2/4 项）
 
-- 批量 DING（`ding send --to-list`）与 `contact search`：见 2/4 项，单独提交。
+- **批量 DING**：`ding send --to-list <openId,…>`：
+  - **默认只预览**“将 DING N 人”，`--send` 才真发；
+  - 逐人独立幂等键 `<uuid>:<openId>`，重试不会让同一人收两条；
+  - 逐人写 `ding-log`；失败不回滚已成功的人，逐条返回；
+  - 超过 `--max`（默认 50，上限 100）拒绝。
+- **`contact search --query <姓名或工号>`**：返回 `name / userId / openDingTalkId`，
+  一次查一人、只用于核对用户点名的对象（不提供枚举群成员的能力）。
+
+### Added（交付门禁）
+
+- `doctor` 新增 `skill-copy` 检查：已安装的 `~/.agents/skills/dws-hub/SKILL.md` 若不包含
+  `dws-hub guide` / `E_MENTION_BUDGET`，判为副本过期并给出同步命令。
+  事故背景：规则与 guide 已合并，但 agent 运行时读的是安装副本，旧副本等于没改。
 
 ## [0.3.1] — 2026-12-04
 
