@@ -11,16 +11,20 @@
  * 设计：docs/design.md/docs/design.md
  *   · `buildDingArgs()` 是 argv 的**唯一**来源（真发与 `--dry-run` 回显共用同一份）；
  *   · `--type` **可选追加**，且 `app`（含缺省）**不写**该 flag（未实测前不改动既有调用方 argv）；
- *   · `--allow-cost` 属 CLI 侧成本闸，**不进 dws argv**。
+ *   · `--allow-cost` 属 CLI 侧成本闸，**不进 dws argv**；
+ *   · **`--yes` 必带**（2026-12-04 实测）：`dws ding +send-personal` 在非交互环境要求显式
+ *     `--yes`，否则 prompt 卡到 60s 超时（exit 5，看起来像「接口卡死」）。成本闸由 CLI 的
+ *     `--allow-cost` 负责，`--yes` 只跳过 dws 的二次确认。
  */
 import { dwsJson } from './dws.mjs';
 
 /**
  * DING argv 构造（顺序固定，`--format json` 恒在末尾）：
  *
- *   ding +send-personal --users <to> --content <text> [--uuid <k>] [--type <t>] --format json
+ *   ding +send-personal --users <to> --content <text> [--uuid <k>] [--type <t>] --yes --format json
  *
  * `type` 为 `app` 或缺省 → **不追加** `--type`（`app` 无需任何 flag）。
+ * `--yes` **恒在**：非交互环境（agent/CI）缺它会等确认到超时。
  */
 export function buildDingArgs({ to, text, uuid, type } = {}) {
   if (!to) throw new Error('buildDingArgs：缺少 to');
@@ -29,7 +33,7 @@ export function buildDingArgs({ to, text, uuid, type } = {}) {
   if (uuid) args.push('--uuid', String(uuid));
   const t = type === undefined || type === null ? 'app' : String(type);
   if (t !== 'app') args.push('--type', t);
-  args.push('--format', 'json');
+  args.push('--yes', '--format', 'json');
   return args;
 }
 

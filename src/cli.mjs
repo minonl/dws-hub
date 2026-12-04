@@ -810,6 +810,31 @@ async function runTodo(rest) {
   return 2;
 }
 
+/**
+ * `ding send` 直发旁路台账（2026-12-04 验收缺口修复）。
+ *
+ * notify 阶梯会写 `hub_ding_log`，直发 DING 原先不写 → 「到底发没发」不可审计。
+ * 约定与 notify 一致：**只在真发时写**（dry-run 保持零副作用），写台账失败不影响发送结果。
+ */
+function logDirectDing({ to, type, content, ok, error }) {
+  try {
+    const hub = createHub({ dbPath: db });
+    hub.store.dingLog.insert({
+      ts: new Date().toISOString(),
+      consumer: null,
+      requested_strength: type === 'call' ? 'critical' : 'strong',
+      endpoint: type === 'call' ? 'ding_call' : 'ding',
+      ok: !!ok,
+      downgraded: false,
+      gate: ok ? 'ok' : 'failed',
+      title: `[ding send] → ${to} · ${String(content ?? '').replace(/\s+/g, ' ').slice(0, 80)}`,
+      error: ok ? null : String(error ?? 'dws ding 失败').slice(0, 200),
+    });
+  } catch (e) {
+    console.warn(`[dws-hub ding] 台账写入失败（不影响发送）：${e?.message || e}`);
+  }
+}
+
 async function runDing(rest) {
   const json = rest.includes('--json');
   try {
@@ -830,6 +855,12 @@ async function runDing(rest) {
     // dry-run 与 send/emoji 同一条通路：只认显式 `--dry-run`（不吃 isReal()）
     const dryRun = a['dry-run'] === true;
     const r = await plan.invoke({ dryRun });
+    if (!dryRun) {
+      logDirectDing({
+        to: plan.to, type: plan.type, content: a.content,
+        ok: r?.ok, error: r?.raw || r?.data?.error?.message,
+      });
+    }
     return settleSend({ plan, r, bin, json, dryRun, base: { to: plan.to, type: plan.type } });
   } catch (e) {
     return settleSendError(e, json);

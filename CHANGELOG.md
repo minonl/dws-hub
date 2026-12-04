@@ -2,6 +2,23 @@
 
 All notable changes to this project are documented here.
 
+## [0.3.1] — 2026-12-04
+
+**修复直发 DING 的两个验收缺陷（3 agent 实测发现）。**
+
+### Fixed
+
+- **`ding send` 补 `--yes`**：`dws ding +send-personal` 在非交互环境（agent/CI）要求显式 `--yes`，
+  缺它会等确认到 60s 超时（`E_INTERNAL: dws 调用超时`），实际未投递；此前看起来像「接口卡死」。
+  成本闸仍由 CLI 的 `--allow-cost` 负责，`--yes` 只跳过 dws 的二次确认。
+- **`ding send` 写入 `hub_ding_log`**：此前只有 `notify` 阶梯落台账，直发 DING 成功/失败都查不到
+  （`ding-log` 永远「无记录」）。现与 notify 同口径：只在真发时写、写失败不影响发送。
+
+### Verified
+
+- 3 agent 实测：guide 契约 11/11 PASS；群发 dry-run / 占位符配对校验 PASS；
+  修复后真实 DING 成功（返回 `openDingId`），并可在 `ding-log` 查到。
+
 ## [0.3.0] — 2026-12-04
 
 **新增 `guide`：把 DING 与 @ 的区别写成可查询的指南。**
