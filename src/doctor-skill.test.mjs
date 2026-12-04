@@ -11,8 +11,12 @@ describe('doctor skill-copy', () => {
     expect(skillCopyFresh('dws-hub guide ding')).toBe(false);
   });
 
-  test('新副本（guide + E_MENTION_BUDGET）→ 判新鲜', () => {
+  test('包内副本（guide + E_MENTION_BUDGET）→ 判新鲜', () => {
     expect(skillCopyFresh('dws-hub guide ding ... E_MENTION_BUDGET')).toBe(true);
+  });
+
+  test('yan 侧薄技能（guide + R1.18）→ 也判新鲜', () => {
+    expect(skillCopyFresh('dws-hub guide [ding|at|send|notify]\n... R1.18 ...')).toBe(true);
   });
 
   test('空/缺失内容 → 过期', () => {

@@ -23,7 +23,9 @@ const PKG = JSON.parse(readFileSync(join(PKG_ROOT, 'package.json'), 'utf8'));
  */
 export function skillCopyFresh(text) {
   const t = String(text || '');
-  return t.includes('dws-hub guide') && t.includes('E_MENTION_BUDGET');
+  // 安装副本有两种形态：包内技能（含 E_MENTION_BUDGET）或 yan 侧薄技能（含 R1.18）——
+  // 只要带 guide 入口 + 任一硬闸标记，就说明是「含本次改动」的副本。
+  return t.includes('dws-hub guide') && (t.includes('R1.18') || t.includes('E_MENTION_BUDGET'));
 }
 
 /** 读「服务单元」里的环境变量（SSOT：服务实际生效的那份，而不是当前 shell）。 */
