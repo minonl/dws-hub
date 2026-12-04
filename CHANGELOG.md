@@ -2,6 +2,24 @@
 
 All notable changes to this project are documented here.
 
+## [0.3.0] — 2026-12-04
+
+**新增 `guide`：把 DING 与 @ 的区别写成可查询的指南。**
+
+### Added
+
+- `dws-hub guide [ding|at|send|notify]` —— 通道语义速查（纯静态、零副作用、支持 `--json`）：
+  - 总览给出决策表：公开可见 → 群消息（默认不 @）；确保本人收到 → DING；可稍后 → 待办。
+  - `guide ding` 明确「ding」是产品动作，不是 @ 人；≥3 人逐人 DING，不在群里逐个 @。
+  - `guide at` 限定 ≤3 人且需公开可见，并说明 `<@openId>` 占位符 + `--at` 必须成对。
+  - `guide send` 说明 `--ai-tag=false` 不等于角标消失（回读仍可能是 `messageAiSendFlag: DWS`）。
+- `skills/dws-hub/SKILL.md` 新增「1.5 Channel choice: DING vs @」，README 命令表补 `guide`。
+
+### 由来
+
+2026-12-04：用户说「ding 值班名单里所有人」，agent 理解成「在群里逐个 @」，
+15 人被逐个点名、群里其他同事被动收 15 次提醒。根因是通道语义没有显式写下来。
+
 ## [0.2.3] — 2026-12-01
 
 **Emoji 默认真发（与 CLI 口径对齐）。**

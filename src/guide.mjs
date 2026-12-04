@@ -1,0 +1,117 @@
+/**
+ * dws-hub guide —— 面向 agent 的「通道语义」速查。
+ *
+ * 由来（2026-12-04）：用户说「ding 值班名单里所有人」，agent 理解成「在群里逐个 @」，
+ * 结果 15 个人被逐个点名、群里其他人被动收 15 次提醒。根因不是命令用错，而是
+ * **DING 与 @ 的语义没有被显式写下来**。本模块把「什么时候用哪个通道」做成可查询的指南：
+ *
+ *   dws-hub guide            # 总览（决策表）
+ *   dws-hub guide ding       # DING 强提醒
+ *   dws-hub guide at         # 群里 @
+ *   dws-hub guide send       # 发送通道 / AI 角标
+ *   dws-hub guide notify     # 通知阶梯与去重
+ *
+ * 纯静态文本，不读库、不发消息、无副作用；`--json` 输出 `{ topic, text }`。
+ */
+
+export const GUIDE_TOPICS = Object.freeze(['ding', 'at', 'send', 'notify']);
+
+const OVERVIEW = `dws-hub guide —— 通道语义速查（给 agent 看）
+
+一句话判据：
+  公开可见  → 群消息（默认不要 @）；确保本人收到 → DING；可稍后跟进 → 待办。
+
+决策表：
+  | 场景                         | 通道            | 命令                                                        |
+  | 3 人以上批量通知             | DING 逐人       | dws-hub ding send --to <openId> --type app --content "..."   |
+  | 1~3 人且必须公开可见         | 群消息 + @      | dws-hub send group --group <cid> --text "<@openId> ..." --at <openId> |
+  | 只需要留痕、不需要提醒       | 群消息（不 @）  | dws-hub send group --group <cid> --text "..."                |
+  | 可稍后处理、要能追踪完成     | 待办            | dws-hub todo add --text "..." --due <ISO>                    |
+
+硬规则：
+  - 不要把一个名单逐个 <@openId> 塞进同一条群消息（3 人以上禁止逐个 @）。
+  - 用户说「ding 一下 / 发 ding / 别 @」= DING 强提醒，不是「@ 人」。
+
+细看：dws-hub guide ding | at | send | notify
+`;
+
+const DING = `dws-hub guide ding —— DING（强提醒）
+
+是什么：给指定的人发应用内强提醒，逐人触达，不依赖群、不在群里刷屏。
+什么时候用：
+  - 需要确保本人看到（值班通知、线上问题、今天必须响应的事）
+  - 通知对象 ≥3 人：逐人 DING，而不是在群里逐个 @
+不要用：
+  - 只是留个记录 / 可稍后处理 → 待办
+  - 需要公开讨论 → 群消息；只有 ≤3 人且必须公开可见时才 @
+
+命令：
+  dws-hub ding send --to <openDingTalkId> --content "正文" --type app
+  # 默认真发；预览加 --dry-run；幂等加 --uuid <key>
+  # --type: app（默认）| sms | call（收费，需 --allow-cost）
+
+语义提醒：
+  「ding 一下」「发 ding」「别 @」都是 DING 强提醒；不是 @ 人，也不是发群消息。
+`;
+
+const AT = `dws-hub guide at —— @（群里点名）
+
+适用面：≤3 人，且必须公开可见（例如「@A 这条 MR 看下」）。
+
+命令：
+  dws-hub send group --group <cid> --text "<@<openId>> 正文" --at <openId>
+
+渲染条件（缺一不可）：
+  - 正文里有 <@openDingTalkId> 占位符
+  - --at 传同一个 openDingTalkId
+
+坑：
+  - 名单逐个 @（15 人）会让群里其他同事被动收 15 次提醒；批量通知改用 DING
+  - 显示名可能和名单不一致（花名 / 曾用名，如 杨戴铭→刘鑫、安炜杰→炜杰）；
+    发前用 userId 核对，别只看显示名
+`;
+
+const SEND = `dws-hub guide send —— 发送通道与 AI 角标
+
+通道：
+  - 群消息：dws-hub send group（可带 --at，≤3 人）
+  - 单聊：dws-hub send dm --to <id> --to-kind user|open
+  - 引用回复：dws-hub send reply（@ 由接口自动带，正文禁写 @姓名 / <@id>）
+  - 强提醒：dws-hub ding send（见 dws-hub guide ding）
+
+AI 角标：
+  --ai-tag=false 只是「不请求角标」，不回读确认就不能对外承诺「已无 AI 标签」；
+  实测消息回读仍可能出现 messageAiSendFlag: DWS。证不了就说「无法确认」。
+`;
+
+const NOTIFY = `dws-hub guide notify —— 通知阶梯与去重
+
+档位：
+  info（默认）    自聊消息，可查即可
+  strong          DING(app) → 待办 → 日历 → 自聊
+  critical        电话 DING → 待办 → 自聊（仅线上故障/安全事件）
+
+约定：
+  - notify 默认 dry-run；DWS_HUB_ENABLE=1 或 --send 才真发
+  - 去重窗口：ding 2h / ding_call 30m / todo 6h / calendar 12h
+  - 能在待办里跟进的事，不要用 DING；能用 DING 解决的事，不要用电话
+`;
+
+const GUIDES = Object.freeze({ ding: DING, at: AT, send: SEND, notify: NOTIFY });
+
+/**
+ * 渲染指南文本。
+ * @param {string|null|undefined} topic 主题；空 / `all` 返回总览
+ * @returns {string}
+ */
+export function renderGuide(topic) {
+  if (!topic || topic === 'all') return OVERVIEW;
+  const key = String(topic).trim().toLowerCase();
+  const text = GUIDES[key];
+  if (!text) {
+    const err = new Error(`未知指南主题：${topic}；可用：${GUIDE_TOPICS.join(' | ')} | all`);
+    err.code = 'E_UNKNOWN_GUIDE_TOPIC';
+    throw err;
+  }
+  return text;
+}

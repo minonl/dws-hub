@@ -55,6 +55,7 @@ bun bin/dws-hub.mjs read atme --days 1  # messages that mention me
 
 | Group | Commands |
 |---|---|
+| Guide | `guide` · `guide ding` · `guide at` · `guide send` · `guide notify` (channel semantics; no side effects) |
 | Read | `read auth` · `read atme` · `read chat` · `read search` |
 | Send | `send dm` · `send group` · `send reply` · `send chat` |
 | Correct | `edit` · `emoji add/remove` · `ding send` |

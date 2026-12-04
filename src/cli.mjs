@@ -896,6 +896,7 @@ function usage() {
   return `dws-hub —— 可靠的 dws 能力层（发送 / 监听 / 分派 / 回复链）
 
 用法：
+  dws-hub guide [ding|at|send|notify]   通道语义速查（DING vs @；零副作用）
   dws-hub notify --consumer <n> --title <标题> [--text 正文] [--strength info|strong|critical] [--needs-decision] [--at ISO] [--force] [--send]
                  [--ref-msg-id <openMsgId> --conversation-id <openConversationId>]   # 引用触发消息（优先 reply，失败降级阶梯）
   dws-hub anchors list [--status open] | anchors reply --id <anchorId> --text <内容> | anchors rescan [--minutes 120]
@@ -954,6 +955,20 @@ async function main() {
   if (argv.includes('--help') || argv.includes('-h') || argv[0] === 'help') {
     process.stdout.write(usage());
     return 0;
+  }
+  // 通道语义速查：纯静态文本，不建 hub 库（给 agent 判断 DING vs @）
+  if (argv[0] === 'guide') {
+    const { renderGuide } = await import('./guide.mjs');
+    const topic = argv[1] && !argv[1].startsWith('--') ? argv[1] : null;
+    try {
+      const text = renderGuide(topic);
+      if (argv.includes('--json')) print({ topic: topic ?? 'all', text });
+      else process.stdout.write(text);
+      return 0;
+    } catch (e) {
+      process.stderr.write(`${e.message}\n`);
+      return 2;
+    }
   }
   // send / emoji / ding 走专用通路：不建 hub 库（dry-run 必须零副作用）、退出码独立
   if (argv[0] === 'send' || argv[0] === 'emoji') return await runSendEmoji(argv[0], argv.slice(1));

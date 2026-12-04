@@ -47,6 +47,28 @@ dws-hub read search --query "keyword" [--group "<name|cid>"] [--days 7] [--at-me
 Output is JSON: `{ ok, command, count, messages, … }`. **Check `count` and `complete/stopReason`
 before concluding "nothing there"** — incomplete ≠ empty.
 
+## 1.5 Channel choice: DING vs @ (read this before mass-notifying)
+
+**"ding" is a product action, not a Chinese verb for "@".** Asking an agent to "ding the roster"
+means DING each person — **not** stuffing 15 `<@openId>` mentions into one group message.
+
+```bash
+dws-hub guide            # decision table
+dws-hub guide ding       # DING: when/how, and why it is not @
+dws-hub guide at         # @: ≤3 people, public visibility only
+```
+
+| Scenario | Channel | Command |
+|---|---|---|
+| ≥3 people need to be reached | DING each person | `dws-hub ding send --to <openId> --type app --content "…"` |
+| ≤3 people, must be public | group message + @ | `dws-hub send group … --at <openId>` |
+| Just record / discuss | group message, no @ | `dws-hub send group … --text "…"` |
+| Can be handled later | todo | `dws-hub todo add --text "…"` |
+
+Never mass-@ a roster (other group members get N notifications). `--ai-tag=false` is a request,
+not proof: read-back may still show `messageAiSendFlag: DWS` — say "cannot confirm" rather than
+promising the AI badge is gone.
+
 ## 2. Send
 
 ```bash
