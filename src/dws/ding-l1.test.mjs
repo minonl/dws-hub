@@ -47,4 +47,12 @@ describe('sendPersonalDing / 成功判定只看退出码', () => {
     expect(r.dry_run).toBe(true);
     expect(Array.isArray(r.argv)).toBe(true);
   });
+
+  // 2026-12-04 实测回归：非交互环境缺 --yes 会等确认到 60s 超时（看起来像接口卡死）
+  test('argv 必带 --yes（agent/CI 非交互环境的确认闸）', async () => {
+    const bin = fakeDws('{}', 1);
+    const r = await sendPersonalDing({ openDingTalkId: 'o1', text: 'x', bin, dryRun: true });
+    expect(r.argv).toContain('--yes');
+    expect(r.argv.at(-1)).toBe('json');
+  });
 });
