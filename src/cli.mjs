@@ -38,7 +38,8 @@ import {
 import { EMOJI, addEmoji, removeEmoji } from './dws/emoji.mjs';
 import { atMe, authStatus, chatMessages, searchAtMe, searchMessages } from './dws/query.mjs';
 import { buildEditArgs, editMessage, readMessage } from './dws/edit.mjs';
-import { sendPersonalDing } from './dws/ding.mjs';
+import { buildDingArgs, sendPersonalDing } from './dws/ding.mjs';
+import { searchUsers } from './dws/lookup.mjs';
 import { findDuplicate, isDone, toIso } from './dws/todo-util.mjs';
 
 function parseArgs(argv) {
@@ -77,7 +78,7 @@ const db = process.env.DWS_HUB_DB || undefined;
  */
 const SEND_SUBS = ['dm', 'group', 'reply', 'chat'];
 const EMOJI_SUBS = ['add', 'remove'];
-const SUB_BOOL_FLAGS = new Set(['direct', 'json', 'dry-run', 'allow-cost', 'allow-many-at']);
+const SUB_BOOL_FLAGS = new Set(['direct', 'json', 'dry-run', 'allow-cost', 'allow-many-at', 'send']);
 const SEND_ALLOWED = new Set([
   'to', 'to-kind', 'group', 'chat-id', 'conversation-id', 'ref-msg-id', 'direct',
   'text', 'at', 'title', 'uuid', 'as', 'json', 'dry-run', 'bin', 'allow-many-at',
@@ -87,7 +88,7 @@ const EMOJI_ALLOWED = new Set(['conversation-id', 'msg-id', 'emoji', 'json', 'dr
 const VALUE_FLAGS = new Set([
   'to', 'to-kind', 'group', 'chat-id', 'conversation-id', 'ref-msg-id',
   'text', 'at', 'title', 'uuid', 'as', 'bin', 'emoji', 'msg-id',
-  'content', 'type',
+  'content', 'type', 'to-list', 'max', 'query',
 ]);
 
 /** 参数/鉴权错误载体：`exit` 决定进程退出码（缺省 2）。 */
@@ -123,11 +124,11 @@ function parseSubArgs(argv) {
     // `--at` 是**多值** flag：沿用旧 `send.mjs` 的 `[--at <id>...]` 姿势，
     // 连续吃掉后面所有非 flag token（`--at o1 o2` == `--at o1,o2`）——
     // 否则第 2 个起的 id 会掉进 `_`（位置参数）被 plan 静默丢弃，正文 `<@o2>` 原样发出。
-    if (k === 'at') {
+    if (k === 'at' || k === 'to-list') {
       const vals = [next];
       i += 1;
       while (i + 1 < argv.length && !argv[i + 1].startsWith('--')) vals.push(argv[++i]);
-      out.at = [...(out.at || []), ...vals];
+      out[k] = [...(out[k] || []), ...vals];
       continue;
     }
     i += 1;
@@ -185,19 +186,24 @@ function assertAbsent(a, keys, ctx) {
   }
 }
 
-/** `--at` 展开：可重复 + 逗号分隔；空值 → E_BAD_VALUE（不静默跳过）。 */
-function expandAt(v) {
+/** 多值 id 展开：可重复 + 逗号分隔；空值 → E_BAD_VALUE（不静默跳过）。 */
+function expandIds(v, flag) {
   if (v === undefined) return [];
-  if (v === true) throw new CliError('E_BAD_VALUE', '--at 需要一个 openDingTalkId', { hint: '--at 只收 openDingTalkId（不接受 userId），可逗号/空格分隔或重复给' });
+  if (v === true) throw new CliError('E_BAD_VALUE', `${flag} 需要一个 openDingTalkId`, { hint: `${flag} 只收 openDingTalkId（不接受 userId），可逗号/空格分隔或重复给` });
   const ids = [];
   for (const raw of [].concat(v)) {
     for (const part of String(raw).split(',')) {
       const id = part.trim();
-      if (!id) throw new CliError('E_BAD_VALUE', `--at 含空值：${JSON.stringify(String(raw))}`, { hint: '去掉多余逗号/空串' });
+      if (!id) throw new CliError('E_BAD_VALUE', `${flag} 含空值：${JSON.stringify(String(raw))}`, { hint: '去掉多余逗号/空串' });
       if (!ids.includes(id)) ids.push(id);
     }
   }
   return ids;
+}
+
+/** `--at` 展开（群消息 @）。 */
+function expandAt(v) {
+  return expandIds(v, '--at');
 }
 
 const HAS_MENTION = /<@[^>]*>/;
@@ -406,8 +412,13 @@ function planEmoji(a, bin) {
  *    台账查询仍叫 `ding-log`（既有子命令名不变）。
  */
 const DING_SUBS = ['send'];
-const DING_ALLOWED = new Set(['to', 'content', 'type', 'allow-cost', 'uuid', 'json', 'dry-run', 'bin']);
+const DING_ALLOWED = new Set([
+  'to', 'to-list', 'content', 'type', 'allow-cost', 'uuid', 'json', 'dry-run', 'send', 'max', 'bin',
+]);
 const DING_TYPES = ['app', 'sms', 'call'];
+/** 批量 DING 默认上限（超过需显式 --max 放宽，最多 100）。 */
+const DING_BATCH_MAX = 50;
+const DING_BATCH_CEILING = 100;
 /** 有**通信费用**的通道：必须显式 `--allow-cost` 放行（该 flag 只做 CLI 侧放行，**不进 dws argv**）。 */
 const DING_COST_TYPES = ['sms', 'call'];
 
@@ -418,12 +429,34 @@ function extractOpenDingId(r) {
   return m ? m[1] : null;
 }
 
+function assertDingTarget(to) {
+  // 结构非法（改参数类，2）：空白 / 换行 / `<@…>` 占位符
+  if (/[<>\s]/.test(to)) {
+    throw new CliError('E_BAD_TARGET', `--to 含结构性非法字符（空白 / < / >）：${JSON.stringify(to)}`, {
+      hint: 'DING 的 --to 要一长串字母数字（openDingTalkId），不是 <@id> 占位符',
+    });
+  }
+  // 形态可疑（配置/身份类，4）：DING 只收 openDingTalkId；userId 会被 dws 静默当「无接收人」
+  if (!looksLikeOpenDingTalkId(to)) {
+    throw new CliError('E_AUTH', `--to ${to} 不像 openDingTalkId（DING 只收 openDingTalkId，不是 userId）`, {
+      exit: 4,
+      hint: '用 dws-hub contact search --query <姓名> 换 openDingTalkId；数值型 userId 不能直接当 --to',
+    });
+  }
+}
+
 function planDing(a, bin) {
   checkAllowed(a, DING_ALLOWED, 'ding send');
-  // ① 必填（缺值 ∉ 这里：`--uuid` 行尾缺值由 parseSubArgs 抛 E_MISSING_VALUE）
-  const to = needStr(a, 'to', '--to');
+  const hasTo = 'to' in a;
+  const hasList = 'to-list' in a;
+  if (hasTo && hasList) {
+    throw new CliError('E_CONFLICT', '--to 与 --to-list 不能同时使用', { hint: '单人用 --to，批量用 --to-list' });
+  }
+  if (!hasTo && !hasList) {
+    throw new CliError('E_MISSING_ARG', '缺少 --to 或 --to-list', { hint: '单人：--to <openId>；批量：--to-list <openId,…>' });
+  }
   const content = needStr(a, 'content', '--content');
-  // ② `--type` 取值 + `--allow-cost` 语义（单独出现 = 误解，必须报错而非静默降级）
+  // `--type` 取值 + `--allow-cost` 语义（单独出现 = 误解，必须报错而非静默降级）
   const type = enumArg(a, 'type', DING_TYPES, 'app');
   const allowCost = a['allow-cost'] === true;
   if (allowCost && !DING_COST_TYPES.includes(type)) {
@@ -431,31 +464,81 @@ function planDing(a, bin) {
       hint: '去掉 --allow-cost，或补 --type sms|call（有通信费用，请先人工确认）',
     });
   }
-  // ③ 结构非法（改参数类，2）：空白 / 换行 / `<@…>` 占位符
-  if (/[<>\s]/.test(to)) {
-    throw new CliError('E_BAD_TARGET', `--to 含结构性非法字符（空白 / < / >）：${JSON.stringify(to)}`, {
-      hint: 'DING 的 --to 要一长串字母数字（openDingTalkId），不是 <@id> 占位符',
-    });
-  }
-  // ④ 成本闸（2，**零出网零费用**）：sms/call 未带 --allow-cost 一律拒绝
+  // 成本闸（2，**零出网零费用**）：sms/call 未带 --allow-cost 一律拒绝
   if (DING_COST_TYPES.includes(type) && !allowCost) {
     throw new CliError('E_COST_REQUIRED', `--type ${type} 是有通信费用的通道，必须显式 --allow-cost 放行`, {
       hint: '确认本次人工催办可以产生费用后加 --allow-cost（该 flag 不进 dws argv）',
     });
   }
-  // ⑤ 形态可疑（配置/身份类，4）：DING 只收 openDingTalkId；userId 会被 dws 静默当「无接收人」
-  if (!looksLikeOpenDingTalkId(to)) {
-    throw new CliError('E_AUTH', `--to ${to} 不像 openDingTalkId（DING 只收 openDingTalkId，不是 userId）`, {
-      exit: 4,
-      hint: '用 dws contact user search 换 openDingTalkId 再发；数值型 userId 不能直接当 --to',
+
+  if (hasList) return planDingBatch(a, bin, { content, type });
+
+  if (a.send === true) {
+    throw new CliError('E_CONFLICT', '--send 只用于 --to-list 批量（单条 --to 默认真发）', {
+      hint: '单条去掉 --send；批量用 --to-list + --send',
     });
   }
+  const to = needStr(a, 'to', '--to');
+  assertDingTarget(to);
   // 未给 `--uuid` → **不传** dws `--uuid`（不自造默认键），信封回显 uuid:null
   const uuid = optStr(a, 'uuid') ?? null;
   return {
     command: 'ding.send', to, type, uuid,
     messageIdOf: (r) => extractOpenDingId(r),
     invoke: ({ dryRun }) => sendPersonalDing({ openDingTalkId: to, text: content, uuid, type, bin, dryRun }),
+  };
+}
+
+/**
+ * 批量 DING（2026-12-04 grill 后新增，2/4 项）。
+ *
+ * 动机：`ding send` 一次只收一个 `--to`，15 人就要 15 次命令 —— agent 必然退回「群里一次 @ 15 人」。
+ * 批量入口把正确路径的阻力降到和错误路径同一量级。
+ *
+ * 安全默认：
+ *   · **默认只预览**（列出将 DING 的人与条数），`--send` 才真发（与单条 `--to` 的「默认真发」不同）；
+ *   · 每人生成独立幂等键 `<uuid>:<openId>`，重试不会让同一人收两条；
+ *   · 逐人写 `ding-log`；失败不回滚已成功的人，结果逐条返回；
+ *   · 超过 `--max`（默认 50，上限 100）直接拒绝。
+ */
+function planDingBatch(a, bin, { content, type }) {
+  const targets = expandIds(a['to-list'], '--to-list');
+  if (!targets.length) throw new CliError('E_MISSING_ARG', '--to-list 为空', { hint: '至少给一个 openDingTalkId' });
+  const max = a.max === undefined ? DING_BATCH_MAX : Number(a.max);
+  if (!Number.isInteger(max) || max < 1 || max > DING_BATCH_CEILING) {
+    throw new CliError('E_BAD_VALUE', `--max 取值非法：${a.max}`, { hint: `1~${DING_BATCH_CEILING} 的整数` });
+  }
+  if (targets.length > max) {
+    throw new CliError('E_DING_BATCH_TOO_MANY', `本次将 DING ${targets.length} 人，超过上限 ${max}`, {
+      hint: `确认要通知这么多人时加 --max ${Math.min(targets.length, DING_BATCH_CEILING)}；>${DING_BATCH_CEILING} 请分组`,
+    });
+  }
+  for (const to of targets) assertDingTarget(to);
+  const baseUuid = optStr(a, 'uuid') ?? defaultUuid('ding');
+  const dryRun = a['dry-run'] === true || a.send !== true;
+  return {
+    command: 'ding.send.batch', targets, type, uuid: baseUuid, dryRun, bin, content,
+    messageIdOf: () => null,
+    invoke: async () => {
+      if (dryRun) {
+        return {
+          ok: true, dry_run: true, results: targets.map((to) => ({
+            to, uuid: `${baseUuid}:${to}`,
+            argv: buildDingArgs({ to, text: content, uuid: `${baseUuid}:${to}`, type }),
+          })),
+        };
+      }
+      const results = [];
+      for (const to of targets) {
+        const uuid = `${baseUuid}:${to}`;
+        const r = await sendPersonalDing({ openDingTalkId: to, text: content, uuid, type, bin });
+        const ok = !!r?.ok;
+        const error = ok ? null : String(r?.raw || r?.data?.error?.message || 'dws 调用失败').slice(0, 200);
+        results.push({ to, uuid, ok, openDingId: ok ? extractOpenDingId(r) : null, error });
+        logDirectDing({ to, type, content, ok, error });
+      }
+      return { ok: results.every((x) => x.ok), dry_run: false, results };
+    },
   };
 }
 
@@ -870,6 +953,70 @@ function logDirectDing({ to, type, content, ok, error }) {
   }
 }
 
+/**
+ * 批量 DING 收口：默认预览 → `--send` 才发；逐人结果、失败不回滚。
+ */
+async function settleDingBatch(plan, json) {
+  const r = await plan.invoke();
+  const results = Array.isArray(r?.results) ? r.results : [];
+  const count = results.length;
+  if (plan.dryRun) {
+    process.stderr.write(`[dws-hub ding.send.batch] 预览：将 DING ${count} 人（未发送；确认后加 --send）\n`);
+    emitEnvelope({
+      ok: true, command: plan.command, count, dryRun: true,
+      targets: plan.targets, results,
+    }, json);
+    return 0;
+  }
+  const failed = results.filter((x) => !x.ok);
+  const sent = count - failed.length;
+  emitEnvelope({
+    ok: !!r?.ok, command: plan.command, count, dryRun: false,
+    sent, failed: failed.length, results,
+  }, json);
+  for (const f of failed) process.stderr.write(`[dws-hub ding.send.batch] ✗ ${f.to}: ${f.error}\n`);
+  process.stderr.write(`[dws-hub ding.send.batch] ${sent === count ? '✓' : '✗'} 成功 ${sent}/${count}\n`);
+  return sent === count ? 0 : 3;
+}
+
+/**
+ * `contact search` —— 按姓名/工号查 openDingTalkId（2/4 项的 4）。
+ *
+ * 只解析用户点名的对象，一次一人；不提供「枚举群成员」能力（隐私边界）。
+ * 输出候选列表（姓名 / userId / openDingTalkId），由调用方核对后再发 DING。
+ */
+async function runContact(rest) {
+  try {
+    const a = parseSubArgs(rest);
+    const sub = a._[0];
+    if (sub !== 'search') {
+      throw new CliError('E_UNKNOWN_SUBCOMMAND', `未知 contact 子命令：${sub ?? '(缺失)'}`, {
+        hint: '可用：contact search --query <姓名或工号>',
+      });
+    }
+    const extra = a._.slice(1);
+    if (extra.length) throw new CliError('E_UNKNOWN_ARG', `contact search 有多余的位置参数：${extra.join(' ')}`);
+    checkAllowed(a, new Set(['query', 'json', 'bin']), 'contact search');
+    if (a.bin === true) throw new CliError('E_BAD_VALUE', '--bin 需要一个可执行文件路径');
+    const bin = typeof a.bin === 'string' ? a.bin : (process.env.DWS_BIN || 'dws');
+    const query = needStr(a, 'query', '--query');
+    const users = await searchUsers(query, { bin });
+    const projected = (Array.isArray(users) ? users : []).map((u) => ({
+      name: u.name ?? u.nick ?? u.mobileName ?? null,
+      userId: u.userId ?? u.userid ?? null,
+      openDingTalkId: u.openDingTalkId ?? u.openDingtalkId ?? u.openDingTalkid ?? null,
+      title: u.title ?? u.position ?? null,
+      department: u.department ?? u.deptName ?? null,
+    }));
+    emitEnvelope({
+      ok: true, command: 'contact.search', query, count: projected.length, users: projected,
+    }, a.json === true);
+    return 0;
+  } catch (e) {
+    return settleSendError(e, rest.includes('--json'));
+  }
+}
+
 async function runDing(rest) {
   const json = rest.includes('--json');
   try {
@@ -887,6 +1034,7 @@ async function runDing(rest) {
     if (a.bin === true) throw new CliError('E_BAD_VALUE', '--bin 需要一个可执行文件路径');
     const bin = typeof a.bin === 'string' ? a.bin : (process.env.DWS_BIN || 'dws');
     const plan = planDing(a, bin);
+    if (plan.command === 'ding.send.batch') return await settleDingBatch(plan, json);
     // dry-run 与 send/emoji 同一条通路：只认显式 `--dry-run`（不吃 isReal()）
     const dryRun = a['dry-run'] === true;
     const r = await plan.invoke({ dryRun });
@@ -994,6 +1142,9 @@ function usage() {
   dws-hub edit --conversation-id <cid> --message-id <msgId> --text <新正文> [--title 标题] [--no-verify] [--dry-run]
       （消息发错→编辑原消息纠正，不撤回重发；默认读回断言无 <@ 字面量）
   dws-hub ding send --to <openDingTalkId> --content <正文> [--type app|sms|call] [--allow-cost] [--uuid k] [--json] [--dry-run]
+  dws-hub ding send --to-list <openId,…> --content <正文> [--send] [--max N] [--type …] [--json]
+      （批量默认只预览；--send 才真发；逐人独立幂等键 + ding-log）
+  dws-hub contact search --query <姓名或工号> [--json]    # 查 openDingTalkId（一次一人，不枚举群成员）
   dws-hub todo list [--limit N] [--json]          # 我的待办（账号级，多端同步）
   dws-hub todo add --text "<标题>" [--due ISO]    # 去重创建（标题已存在则跳过）
   （退出码：0 成功/幂等命中/dry-run · 1 业务未达成（读回断言失败/长连接不健康）· 2 参数 · 3 dws 失败 · 4 鉴权缺配 · 5 未预期）
@@ -1041,6 +1192,7 @@ async function main() {
   if (argv[0] === 'send' || argv[0] === 'emoji') return await runSendEmoji(argv[0], argv.slice(1));
   if (argv[0] === 'read') return await runRead(argv.slice(1));
   if (argv[0] === 'ding') return await runDing(argv.slice(1));
+  if (argv[0] === 'contact') return await runContact(argv.slice(1));
   if (argv[0] === 'todo') return await runTodo(argv.slice(1));
   // 消息纠正（编辑原消息）：不建 hub 库（dry-run 零副作用）
   if (argv[0] === 'edit') return await runEdit(argv.slice(1));

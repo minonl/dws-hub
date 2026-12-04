@@ -50,8 +50,17 @@ const DING = `dws-hub guide ding —— DING（强提醒）
 
 命令：
   dws-hub ding send --to <openDingTalkId> --content "正文" --type app
-  # 默认真发；预览加 --dry-run；幂等加 --uuid <key>
+  # 单条：默认真发；预览加 --dry-run；幂等加 --uuid <key>
   # --type: app（默认）| sms | call（收费，需 --allow-cost）
+
+批量（4 人及以上优先用这个，别在群里逐个 @）：
+  dws-hub ding send --to-list <openId1,openId2,…> --content "正文"
+  # 默认只预览「将 DING N 人」；确认后加 --send 才真发
+  # 逐人独立幂等键 <uuid>:<openId>，逐人写 ding-log；超过 --max（默认 50）拒绝
+
+取 openDingTalkId：
+  dws-hub contact search --query "<姓名或工号>"
+  # 一次查一人；核对姓名 + id 后再发；不枚举群成员
 
 语义提醒：
   「ding 一下」「发 ding」「别 @」都是 DING 强提醒；不是 @ 人，也不是发群消息。

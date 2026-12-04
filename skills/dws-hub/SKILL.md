@@ -73,6 +73,17 @@ Hard gate: one message with >3 `--at` is rejected (`E_MENTION_BUDGET`); 4–10 n
 notifications). `--ai-tag=false` is a request, not proof: read-back may still show
 `messageAiSendFlag: DWS` — say "cannot confirm" rather than promising the AI badge is gone.
 
+Batch path (preferred over mass-@ for ≥3 people):
+
+```bash
+dws-hub contact search --query "<name>"          # resolve one person → openDingTalkId
+dws-hub ding send --to-list "<id1,id2,…>" --content "…"          # preview: "will DING N people"
+dws-hub ding send --to-list "<id1,id2,…>" --content "…" --send   # actually send (per-person uuid + ding-log)
+```
+
+Batch DING previews by default; `--send` is required. It never enumerates group members — resolve
+only the people the user named.
+
 ## 2. Send
 
 ```bash
