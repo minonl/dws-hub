@@ -31,6 +31,12 @@ All notable changes to this project are documented here.
 - **`contact search --query <姓名或工号>`**：返回 `name / userId / openDingTalkId`，
   一次查一人、只用于核对用户点名的对象（不提供枚举群成员的能力）。
 
+### Added（交付门禁）
+
+- `doctor` 新增 `skill-copy` 检查：已安装的 `~/.agents/skills/dws-hub/SKILL.md` 若不包含
+  `dws-hub guide` / `E_MENTION_BUDGET`，判为副本过期并给出同步命令。
+  事故背景：规则与 guide 已合并，但 agent 运行时读的是安装副本，旧副本等于没改。
+
 ## [0.3.1] — 2026-12-04
 
 **修复直发 DING 的两个验收缺陷（3 agent 实测发现）。**
