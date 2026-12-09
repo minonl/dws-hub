@@ -84,6 +84,20 @@ dws-hub ding send --to-list "<id1,id2,…>" --content "…" --send   # actually 
 Batch DING previews by default; `--send` is required. It never enumerates group members — resolve
 only the people the user named.
 
+## 1.6 Message style (copy a case, don't count characters)
+
+Before sending a message nobody has to decode, look at the closest case:
+
+```bash
+dws-hub guide style          # 8 anonymized cases + 2 anti-cases
+```
+
+- The cases are generic (colleague names, `!123`, `git.example.com`), safe to reuse anywhere.
+- Put your own tone/addressing/layout in `<data root>/style.md` (or `DWS_HUB_STYLE` → any file,
+  e.g. an existing personal rules doc). The command appends it after the generic cases and marks
+  the personal layer as authoritative on conflict.
+- These are **examples, not limits** — no character or line-width gate on `send`.
+
 ## 2. Send
 
 ```bash

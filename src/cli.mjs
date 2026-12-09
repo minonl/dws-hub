@@ -1110,7 +1110,7 @@ function usage() {
   return `dws-hub —— 可靠的 dws 能力层（发送 / 监听 / 分派 / 回复链）
 
 用法：
-  dws-hub guide [ding|at|send|notify]   通道语义速查（DING vs @；零副作用）
+  dws-hub guide [ding|at|send|notify|style]   通道语义速查 / 消息写法案例（style 只读个人风格文件）
   dws-hub notify --consumer <n> --title <标题> [--text 正文] [--strength info|strong|critical] [--needs-decision] [--at ISO] [--force] [--send]
                  [--ref-msg-id <openMsgId> --conversation-id <openConversationId>]   # 引用触发消息（优先 reply，失败降级阶梯）
   dws-hub anchors list [--status open] | anchors reply --id <anchorId> --text <内容> | anchors rescan [--minutes 120]
@@ -1179,8 +1179,15 @@ async function main() {
     const { renderGuide } = await import('./guide.mjs');
     const topic = argv[1] && !argv[1].startsWith('--') ? argv[1] : null;
     try {
-      const text = renderGuide(topic);
-      if (argv.includes('--json')) print({ topic: topic ?? 'all', text });
+      // style 会额外合并个人层（<数据根>/style.md 或 DWS_HUB_STYLE）；其余主题纯静态。
+      let text; let personal;
+      if (topic === 'style') {
+        const { renderStyleGuide } = await import('./guide-style.mjs');
+        ({ text, personal } = renderStyleGuide());
+      } else {
+        text = renderGuide(topic);
+      }
+      if (argv.includes('--json')) print({ topic: topic ?? 'all', text, ...(personal ? { personal } : {}) });
       else process.stdout.write(text);
       return 0;
     } catch (e) {
