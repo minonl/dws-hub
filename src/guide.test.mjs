@@ -28,7 +28,7 @@ test('未知主题抛 E_UNKNOWN_GUIDE_TOPIC', () => {
 });
 
 test('主题清单稳定', () => {
-  assert.deepEqual([...GUIDE_TOPICS], ['ding', 'at', 'send', 'notify']);
+  assert.deepEqual([...GUIDE_TOPICS], ['ding', 'at', 'send', 'notify', 'style']);
 });
 
 // 2026-12-04 grill：guide 文案漂移守卫（此前只断言了一句总览）

@@ -55,7 +55,7 @@ bun bin/dws-hub.mjs read atme --days 1  # messages that mention me
 
 | Group | Commands |
 |---|---|
-| Guide | `guide` · `guide ding` · `guide at` · `guide send` · `guide notify` (channel semantics; no side effects) |
+| Guide | `guide` · `guide ding` · `guide at` · `guide send` · `guide notify` (channel semantics; no side effects) · `guide style` (message-writing cases; merges your personal style file) |
 | Read | `read auth` · `read atme` · `read chat` · `read search` |
 | Send | `send dm` · `send group` · `send reply` · `send chat` |
 | Correct | `edit` · `emoji add/remove` · `ding send` |
@@ -74,6 +74,7 @@ bun bin/dws-hub.mjs read atme --days 1  # messages that mention me
 | Data root | `~/.dws-hub` | `DWS_HUB_HOME` |
 | Database | `<root>/db/dws-hub.db` | `DWS_HUB_DB` |
 | Follow registry | `<root>/consumers/session-follows.json` | `DWS_HUB_FOLLOWS` |
+| Personal style (for `guide style`) | `<root>/style.md` | `DWS_HUB_STYLE` |
 | Service log | `<root>/logs/service.log` | — |
 | Undelivered messages | `<root>/logs/inbox-skipped-<date>.jsonl` | — |
 | Inbox delivery | disabled | `DWS_HUB_INBOX_CMD` (shell template) |

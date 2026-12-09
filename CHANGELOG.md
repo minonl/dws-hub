@@ -2,6 +2,19 @@
 
 All notable changes to this project are documented here.
 
+## [0.5.0] — 2026-12-09
+
+**消息写法案例库：`guide style`（可合并个人风格）。**
+
+### Added
+
+- `dws-hub guide style`：8 条可直接抄的通用案例（状态回执 / 发布完成 / 找 review / 我评完了 /
+  对外回执 / 技术回答 / 请对方决策 / 长内容分块）+ 2 条反例。案例全部脱敏
+  （同事A、`!123`、`group/repo`、`git.example.com`），不含任何公司/部门/真实链接，`check:generic` 可过。
+- 个性化合并：个人语气/称呼/版式放 `<数据根>/style.md`（或 `DWS_HUB_STYLE` 指向任意文件），
+  `guide style` 把个人层接在通用案例之后，冲突时以个人层为准；`--json` 回显 `personal.loaded/path/bytes`。
+- 边界：这些是**案例不是闸门**——`send` 不加字数/行宽限制，避免把「写得清楚」变成数格子。
+
 ## [0.4.0] — 2026-12-04
 
 **多 @ 硬闸 + guide 判据重写（3 人 grill 后的 REVISE 取舍，1/3 项）。**

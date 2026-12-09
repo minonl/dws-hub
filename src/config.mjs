@@ -19,6 +19,7 @@ export const ENV = {
   selfUser: 'DWS_HUB_SELF_USER',
   selfOpenId: 'DWS_HUB_SELF_OPEN_ID',
   selfName: 'DWS_HUB_SELF_NAME',
+  style: 'DWS_HUB_STYLE',
 };
 
 /** 数据根：`DWS_HUB_HOME`，默认 `~/.dws-hub`。 */

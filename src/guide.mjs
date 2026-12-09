@@ -10,11 +10,15 @@
  *   dws-hub guide at         # 群里 @
  *   dws-hub guide send       # 发送通道 / AI 角标
  *   dws-hub guide notify     # 通知阶梯与去重
+ *   dws-hub guide style      # 消息写法案例（可合并个人风格）
  *
- * 纯静态文本，不读库、不发消息、无副作用；`--json` 输出 `{ topic, text }`。
+ * 文本静态，不读库、不发消息；只有 `style` 会额外只读个人风格文件（缺省无副作用）。
+ * `--json` 输出 `{ topic, text, personal? }`。
  */
 
-export const GUIDE_TOPICS = Object.freeze(['ding', 'at', 'send', 'notify']);
+import { BUILTIN_STYLE } from './guide-style.mjs';
+
+export const GUIDE_TOPICS = Object.freeze(['ding', 'at', 'send', 'notify', 'style']);
 
 const OVERVIEW = `dws-hub guide —— 通道语义速查（给 agent 看）
 
@@ -35,7 +39,7 @@ const OVERVIEW = `dws-hub guide —— 通道语义速查（给 agent 看）
   - 不要把一个名单逐个 <@openId> 塞进同一条群消息。
   - 用户说「ding 一下 / 发 ding / 别 @」= DING 强提醒，不是「@ 人」。
 
-细看：dws-hub guide ding | at | send | notify
+细看：dws-hub guide ding | at | send | notify | style
 `;
 
 const DING = `dws-hub guide ding —— DING（强提醒）
@@ -111,7 +115,7 @@ const NOTIFY = `dws-hub guide notify —— 通知阶梯与去重
   - 能在待办里跟进的事，不要用 DING；能用 DING 解决的事，不要用电话
 `;
 
-const GUIDES = Object.freeze({ ding: DING, at: AT, send: SEND, notify: NOTIFY });
+const GUIDES = Object.freeze({ ding: DING, at: AT, send: SEND, notify: NOTIFY, style: BUILTIN_STYLE });
 
 /**
  * 渲染指南文本。
