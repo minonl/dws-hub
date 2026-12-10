@@ -21,8 +21,10 @@ test('通用案例覆盖常见场景，且带反例', () => {
   assert.match(BUILTIN_STYLE, /git\.example\.com/);
 });
 
-test('通用案例不含真实域名 / 真实单号写法', () => {
-  assert.ok(!/leyantech|\.com\/fed\//.test(BUILTIN_STYLE));
+test('通用案例只使用示例域名与合成单号', () => {
+  const hosts = [...BUILTIN_STYLE.matchAll(/https?:\/\/([^\s/]+)/g)].map((m) => m[1]);
+  assert.ok(hosts.length > 0, '案例里应至少有一个链接');
+  assert.deepEqual([...new Set(hosts)], ['git.example.com']);
   assert.ok(!/\bcid[A-Za-z0-9+/=_-]{20,}/.test(BUILTIN_STYLE));
 });
 
