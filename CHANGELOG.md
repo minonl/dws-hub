@@ -14,7 +14,7 @@ All notable changes to this project are documented here.
   - 默认真下载（`--dry-run` 只预览）；单资源省略 `--resource-id` 时 0 个 / 多个（`E_AMBIGUOUS_RESOURCE` 列 candidates，不猜）都有明确错误码。
 - **`resolve group` / `resolve user` / `read members`**（群/人/群成员只读解析）：
   - 群解析只认精确唯一（或显式 cid）且查询完整（complete）为 resolved；多命中/模糊/单候选非精确一律列 candidates + exit 1（不猜）；先 `my-groups`，0 精确（即使有 partial）也走 `chat-search` 兜底并合并去重；分页不完整时既不复报 `not_found` 也不误判 resolved（`E_GROUP_LOOKUP_INCOMPLETE`）；
-  - 用户解析支持重复/逗号 `--query`（单批 ≤20）、`name/nick/flowerName/userId/openDingTalkId/工号`（工号经 `contact user get --ids` 详情补全校验）精确匹配；同名多命中 enrich 时展平真实 `orgEmployeeModel`（部门/职位/工号/管理员等）后列候选；`--group` 一次性校验成员是否在群（按 openDingTalkId，不按姓名；成员不完整给出 `inGroup:null` 而非诬判）；
+  - 用户解析支持重复/逗号 `--query`（单批 ≤20）、`name/nick/flowerName/userId/工号`（工号经 `contact user get --ids` 详情补全校验）精确匹配；同名多命中 enrich 时展平真实 `orgEmployeeModel`（部门/职位/工号/管理员等）后列候选；`--group` 一次性校验成员是否在群（按 openDingTalkId，不按姓名；成员不完整给出 `inGroup:null` 而非诬判）；
   - `read members` 显式查群成员（只读、不缓存、字段最小投影，保留群昵称/角色描述），`--query` 支持姓名/群昵称/openDingTalkId，命中/多命中/无命中三态明确；成员列表不完整且 0 命中返回 `E_MEMBER_LOOKUP_INCOMPLETE`（不误报不存在）；
   - 以上全部不建 hub DB、不落盘。
 - **`send reply --at <openId>…`**（引用回复额外 @，可多人）：

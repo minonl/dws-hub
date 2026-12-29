@@ -17,7 +17,7 @@ in your output.
 ## 0. Setup
 
 ```bash
-bun add -g dws-hub
+bun add -g dws-hub      # requires >=0.6.0 for resolve / read resource(s) / reply --at
 dws-hub --help
 
 # or run from source:

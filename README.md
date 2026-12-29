@@ -24,7 +24,7 @@ Tested on macOS (launchd) and Linux (systemd `--user`, dws v1.0.x).
 Install from npm:
 
 ```bash
-bun add -g dws-hub
+bun add -g dws-hub      # this README documents the 0.6.0 surface; pin @0.6.0 if npm serves an older version
 dws-hub --help
 ```
 
