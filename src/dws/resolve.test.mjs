@@ -250,7 +250,7 @@ describe('query P0 原语：myGroups / searchGroups / conversationInfoByGroup / 
 });
 
 describe('lookup.getUsersByIds', () => {
-  test('argv + 数组 result 解析；空 ids 返回 [] 且不调 dws', async () => {
+  test('argv + 真实嵌套 orgEmployeeModel 解包；空 ids 返回 [] 且不调 dws', async () => {
     const f = fakeDwsRouter([
       {
         match: 'contact user get',
@@ -258,12 +258,19 @@ describe('lookup.getUsersByIds', () => {
           success: true,
           result: [
             {
-              orgUserId: 'u_demo_1',
-              orgUserName: '示例甲',
-              depts: [{ deptName: '示例部门' }],
-              orgTitle: '示例职位',
-              jobNumber: 'J001',
-              labels: ['示例标签'],
+              isAdmin: true,
+              orgEmployeeModel: {
+                orgUserId: 'u_demo_1',
+                orgUserName: '示例甲',
+                orgTitle: '示例职位',
+                orgMasterDisplayName: '示例主管',
+                jobNumber: 'J001',
+                depts: [{ deptId: 'd_demo_1', deptName: '示例部门' }],
+                labels: ['示例标签'],
+                positions: ['示例岗位'],
+                orgName: '示例组织',
+                orgId: 'org_demo_1',
+              },
             },
           ],
         },
@@ -271,9 +278,20 @@ describe('lookup.getUsersByIds', () => {
     ]);
     const list = await getUsersByIds({ ids: ['u_demo_1', 'u_demo_2'], bin: f.bin });
     expect(list).toHaveLength(1);
-    expect(list[0].orgUserId).toBe('u_demo_1');
+    expect(list[0]).toMatchObject({
+      isAdmin: true,
+      orgUserId: 'u_demo_1',
+      orgUserName: '示例甲',
+      orgTitle: '示例职位',
+      orgMasterDisplayName: '示例主管',
+      jobNumber: 'J001',
+      labels: ['示例标签'],
+      positions: ['示例岗位'],
+      orgName: '示例组织',
+      orgId: 'org_demo_1',
+    });
     expect(list[0].depts[0].deptName).toBe('示例部门');
-    expect(list[0].labels).toEqual(['示例标签']);
+    expect('orgEmployeeModel' in list[0]).toBe(false);
     const call = f.calls()[0];
     expect(call).toContain('contact user get');
     expect(call).toContain('--ids u_demo_1,u_demo_2');
@@ -284,13 +302,26 @@ describe('lookup.getUsersByIds', () => {
     expect(f0.calls()).toEqual([]);
   });
 
-  test('容错解析：映射对象 / 单对象 / 超过 50 ids 拒绝', async () => {
+  test('容错解析：映射对象（嵌套模型）/ 单对象 / 超过 50 ids 拒绝', async () => {
     const fMap = fakeDwsRouter([
-      { match: 'contact user get', body: { success: true, result: { u_demo_1: { orgUserId: 'u_demo_1', orgUserName: '示例甲' } } } },
+      {
+        match: 'contact user get',
+        body: {
+          success: true,
+          result: {
+            u_demo_1: {
+              isAdmin: false,
+              orgEmployeeModel: { orgUserId: 'u_demo_1', orgUserName: '示例甲', jobNumber: 'J001' },
+            },
+          },
+        },
+      },
     ]);
     const mapList = await getUsersByIds({ ids: ['u_demo_1'], bin: fMap.bin });
     expect(mapList).toHaveLength(1);
     expect(mapList[0].orgUserId).toBe('u_demo_1');
+    expect(mapList[0].isAdmin).toBe(false);
+    expect(mapList[0].jobNumber).toBe('J001');
 
     const fOne = fakeDwsRouter([
       { match: 'contact user get', body: { success: true, result: { orgUserId: 'u_demo_2', orgUserName: '示例乙' } } },
@@ -397,12 +428,13 @@ describe('resolveGroup', () => {
     expect(f.calls().some((c) => c.includes('+chat-search'))).toBe(false);
   });
 
-  test('myGroups 单个子串命中 → needs_confirmation（不自动选）', async () => {
+  test('myGroups 单个子串命中 + chat-search 无精确 → needs_confirmation（不自动选，仍查兜底）', async () => {
     const f = fakeDwsRouter([
       {
         match: '+my-groups',
         body: { groups: [{ conversationId: 'cid_demo_g1', name: '示例周报群', memberCount: 2 }], complete: true, stopReason: 'complete' },
       },
+      { match: '+chat-search', body: { chats: [], complete: true, stopReason: 'complete' } },
     ]);
     const r = await resolveGroup({ query: '周报', bin: f.bin });
     expect(r.ok).toBe(false);
@@ -410,6 +442,7 @@ describe('resolveGroup', () => {
     expect(r.group).toBe(null);
     expect(r.candidates).toHaveLength(1);
     expect(r.candidates[0].openConversationId).toBe('cid_demo_g1');
+    expect(f.calls().some((c) => c.includes('+chat-search'))).toBe(true);
   });
 
   test('myGroups 多个子串命中 → ambiguous', async () => {
@@ -425,10 +458,73 @@ describe('resolveGroup', () => {
           stopReason: 'complete',
         },
       },
+      { match: '+chat-search', body: { chats: [], complete: true, stopReason: 'complete' } },
     ]);
     const r = await resolveGroup({ query: '周报', bin: f.bin });
     expect(r.status).toBe('ambiguous');
     expect(r.candidates).toHaveLength(2);
+  });
+
+  test('myGroups partial 不短路：合并 chat-search 精确群 → resolved（确实调 +chat-search）', async () => {
+    const f = fakeDwsRouter([
+      {
+        match: '+my-groups',
+        body: {
+          groups: [{ conversationId: 'cid_demo_g1', name: '示例周报群', memberCount: 2 }],
+          complete: true,
+          stopReason: 'complete',
+        },
+      },
+      {
+        match: '+chat-search',
+        body: {
+          chats: [{ openConversationId: 'cid_demo_new', name: '周报', title: '周报', memberCount: 4, groupType: 'group' }],
+          complete: true,
+          stopReason: 'complete',
+        },
+      },
+    ]);
+    const r = await resolveGroup({ query: '周报', bin: f.bin });
+    expect(r.ok).toBe(true);
+    expect(r.status).toBe('resolved');
+    expect(['chat-search', 'my-groups+chat-search']).toContain(r.source);
+    expect(r.group).toMatchObject({ openConversationId: 'cid_demo_new', name: '周报', memberCount: 4 });
+    expect(f.calls().some((c) => c.includes('+chat-search'))).toBe(true);
+
+    const c = capture();
+    const code = await runResolve(['group', '--query', '周报', '--json', '--bin', f.bin], c.io);
+    expect(code).toBe(0);
+    expect(c.json().status).toBe('resolved');
+    expect(c.json().group.openConversationId).toBe('cid_demo_new');
+  });
+
+  test('myGroups 唯一精确命中但查询不完整 → unknown（不得 resolved）', async () => {
+    const f1 = fakeDwsRouter([
+      {
+        match: '+my-groups',
+        body: { groups: [GROUP_ITEM], complete: false, stopReason: 'page_limit', hasMore: false },
+      },
+    ]);
+    const r1 = await resolveGroup({ query: '示例群甲', bin: f1.bin });
+    expect(r1.ok).toBe(false);
+    expect(r1.status).toBe('unknown');
+    expect(r1.complete).toBe(false);
+    expect(r1.stopReason).toBe('page_limit');
+    expect(r1.candidates).toHaveLength(1);
+    expect(r1.candidates[0].openConversationId).toBe('cid_demo_g1');
+    expect(f1.calls().some((c) => c.includes('+chat-search'))).toBe(false);
+
+    const f2 = fakeDwsRouter([
+      {
+        match: '+my-groups',
+        body: { groups: [GROUP_ITEM], complete: true, stopReason: 'complete', hasMore: true },
+      },
+    ]);
+    const r2 = await resolveGroup({ query: '示例群甲', bin: f2.bin });
+    expect(r2.ok).toBe(false);
+    expect(r2.status).toBe('unknown');
+    expect(r2.complete).toBe(false);
+    expect(r2.candidates).toHaveLength(1);
   });
 
   test('myGroups 0 命中 → chat-search 兜底 resolved（source=chat-search）', async () => {
@@ -515,7 +611,7 @@ describe('resolveGroup', () => {
     expect(r2.complete).toBe(false);
   });
 
-  test('myGroups 不完整但 chat-search 精确唯一 → 仍可 resolved', async () => {
+  test('任一关键查询不完整（myGroups 不完整 + chat-search 精确唯一）→ unknown，不判 resolved', async () => {
     const f = fakeDwsRouter([
       { match: '+my-groups', body: { groups: [], complete: false, stopReason: 'page_limit' } },
       {
@@ -524,9 +620,12 @@ describe('resolveGroup', () => {
       },
     ]);
     const r = await resolveGroup({ query: '示例新群', bin: f.bin });
-    expect(r.ok).toBe(true);
-    expect(r.status).toBe('resolved');
-    expect(r.source).toBe('chat-search');
+    expect(r.ok).toBe(false);
+    expect(r.status).toBe('unknown');
+    expect(r.complete).toBe(false);
+    expect(r.stopReason).toBe('page_limit');
+    expect(r.candidates).toHaveLength(1);
+    expect(r.candidates[0].openConversationId).toBe('cid_demo_new');
   });
 
   test('候选封顶 30 条 + truncated=true', async () => {
@@ -590,7 +689,7 @@ describe('resolveUser', () => {
     expect(r.results[0].status).toBe('resolved');
   });
 
-  test('同名多命中 → getUsersByIds 补详情后 ambiguous（含 department，不自选）', async () => {
+  test('同名多命中 → getUsersByIds（真实嵌套 orgEmployeeModel）enrich 后 ambiguous（字段带出、不自选）', async () => {
     const f = fakeDwsRouter([
       {
         match: 'contact user search',
@@ -607,8 +706,32 @@ describe('resolveUser', () => {
         body: {
           success: true,
           result: [
-            { orgUserId: 'u_demo_1', orgUserName: '示例甲', depts: [{ deptName: '示例部门甲' }], orgTitle: '示例职位甲' },
-            { orgUserId: 'u_demo_2', orgUserName: '示例甲', depts: [{ deptName: '示例部门乙' }], orgTitle: '示例职位乙' },
+            {
+              isAdmin: true,
+              orgEmployeeModel: {
+                orgUserId: 'u_demo_1',
+                orgUserName: '示例甲',
+                orgTitle: '示例职位甲',
+                orgMasterDisplayName: '示例主管甲',
+                jobNumber: 'J001',
+                depts: [{ deptId: 'd_demo_1', deptName: '示例部门甲' }],
+                labels: ['示例标签甲'],
+                positions: ['示例岗位甲'],
+              },
+            },
+            {
+              isAdmin: false,
+              orgEmployeeModel: {
+                orgUserId: 'u_demo_2',
+                orgUserName: '示例甲',
+                orgTitle: '示例职位乙',
+                orgMasterDisplayName: '示例主管乙',
+                jobNumber: 'J002',
+                depts: [{ deptId: 'd_demo_2', deptName: '示例部门乙' }],
+                labels: [],
+                positions: [],
+              },
+            },
           ],
         },
       },
@@ -622,18 +745,141 @@ describe('resolveUser', () => {
     const c1 = r.results[0].candidates.find((c) => c.userId === 'u_demo_1');
     expect(c1.department).toContain('示例部门甲');
     expect(c1.orgTitle).toBe('示例职位甲');
+    expect(c1.jobNumber).toBe('J001');
+    expect(c1.isAdmin).toBe(true);
+    expect(c1.labels).toEqual(['示例标签甲']);
+    expect(c1.orgMasterDisplayName).toBe('示例主管甲');
+    const c2 = r.results[0].candidates.find((c) => c.userId === 'u_demo_2');
+    expect(c2.department).toContain('示例部门乙');
+    expect(c2.jobNumber).toBe('J002');
+    expect(c2.isAdmin).toBe(false);
     const getCall = f.calls().find((c) => c.includes('contact user get'));
     expect(getCall).toContain('--ids u_demo_1,u_demo_2');
   });
 
-  test('唯一但非精确 → needs_confirmation（不自动确认）', async () => {
-    const f = fakeDwsRouter([{ match: 'contact user search', body: SEARCH_EXACT }]);
+  test('唯一但非精确 → needs_confirmation（补详情后仍不匹配，不自动确认；提示不提 openDingTalkId）', async () => {
+    const f = fakeDwsRouter([
+      { match: 'contact user search', body: SEARCH_EXACT },
+      {
+        match: 'contact user get',
+        body: {
+          success: true,
+          result: [
+            {
+              isAdmin: false,
+              orgEmployeeModel: {
+                orgUserId: 'u_demo_1',
+                orgUserName: '示例甲',
+                orgTitle: '示例职位',
+                jobNumber: 'J001',
+                depts: [{ deptId: 'd_demo_1', deptName: '示例部门' }],
+              },
+            },
+          ],
+        },
+      },
+    ]);
     const r = await resolveUser({ queries: ['示'], bin: f.bin });
     expect(r.ok).toBe(false);
     expect(r.code).toBe('E_USER_CONFIRM_REQUIRED');
     expect(r.results[0].status).toBe('needs_confirmation');
     expect(r.results[0].user).toBe(null);
     expect(r.results[0].candidates).toHaveLength(1);
+    expect(r.results[0].candidates[0].department).toContain('示例部门');
+    expect(r.results[0].hint).not.toContain('openDingTalkId');
+    expect(f.calls().some((c) => c.includes('contact user get'))).toBe(true);
+    expect(f.calls().some((c) => c.includes('--ids u_demo_1'))).toBe(true);
+  });
+
+  test('query=userId 或 openDingTalkId 精确命中 → resolved（不必补详情）', async () => {
+    const f = fakeDwsRouter([
+      { match: '--query u_demo_1', body: SEARCH_EXACT },
+      { match: '--query OIDA0001', body: SEARCH_EXACT },
+    ]);
+    const r1 = await resolveUser({ queries: ['u_demo_1'], bin: f.bin });
+    expect(r1.ok).toBe(true);
+    expect(r1.results[0].status).toBe('resolved');
+    expect(r1.results[0].user.userId).toBe('u_demo_1');
+    expect(f.calls().some((c) => c.includes('contact user get'))).toBe(false);
+
+    const r2 = await resolveUser({ queries: ['OIDA0001'], bin: f.bin });
+    expect(r2.ok).toBe(true);
+    expect(r2.results[0].status).toBe('resolved');
+    expect(r2.results[0].user.openDingTalkId).toBe('oidA0001');
+    expect(f.calls().some((c) => c.includes('contact user get'))).toBe(false);
+  });
+
+  test('query=工号 J001：单候选 search 无 jobNumber，补详情后 jobNumber 精确匹配 → resolved', async () => {
+    const f = fakeDwsRouter([
+      {
+        match: 'contact user search',
+        body: {
+          success: true,
+          result: [{ userId: 'u_demo_1', name: '示例甲', flowerName: '甲甲', nick: '小甲', openDingTalkId: 'oidA0001' }],
+        },
+      },
+      {
+        match: 'contact user get',
+        body: {
+          success: true,
+          result: [
+            {
+              isAdmin: false,
+              orgEmployeeModel: {
+                orgUserId: 'u_demo_1',
+                orgUserName: '示例甲',
+                orgTitle: '示例职位',
+                jobNumber: 'J001',
+                depts: [{ deptId: 'd_demo_1', deptName: '示例部门' }],
+                labels: ['示例标签'],
+                orgMasterDisplayName: '示例主管',
+              },
+            },
+          ],
+        },
+      },
+    ]);
+    const r = await resolveUser({ queries: ['J001'], bin: f.bin });
+    expect(r.ok).toBe(true);
+    expect(r.results[0].status).toBe('resolved');
+    expect(r.results[0].user).toMatchObject({
+      userId: 'u_demo_1',
+      jobNumber: 'J001',
+      orgTitle: '示例职位',
+      orgMasterDisplayName: '示例主管',
+      isAdmin: false,
+    });
+    expect(r.results[0].user.department).toContain('示例部门');
+    expect(f.calls().some((c) => c.includes('contact user get'))).toBe(true);
+  });
+
+  test('query=假 openId：单候选补详情后不匹配 → needs_confirmation（不误判 resolved）', async () => {
+    const f = fakeDwsRouter([
+      { match: 'contact user search', body: SEARCH_EXACT },
+      {
+        match: 'contact user get',
+        body: {
+          success: true,
+          result: [
+            {
+              isAdmin: false,
+              orgEmployeeModel: {
+                orgUserId: 'u_demo_1',
+                orgUserName: '示例甲',
+                jobNumber: 'J001',
+                depts: [{ deptName: '示例部门' }],
+              },
+            },
+          ],
+        },
+      },
+    ]);
+    const r = await resolveUser({ queries: ['oidA9999'], bin: f.bin });
+    expect(r.ok).toBe(false);
+    expect(r.code).toBe('E_USER_CONFIRM_REQUIRED');
+    expect(r.results[0].status).toBe('needs_confirmation');
+    expect(r.results[0].candidates[0].department).toContain('示例部门');
+    expect(r.hints.join(' ')).not.toContain('openDingTalkId');
   });
 
   test('0 命中 → not_found', async () => {
@@ -909,6 +1155,7 @@ describe('resolve-cli：resolve group / resolve user', () => {
 
     const fSingle = fakeDwsRouter([
       { match: '+my-groups', body: { groups: [{ conversationId: 'cid_demo_g1', name: '示例周报群' }], complete: true, stopReason: 'complete' } },
+      { match: '+chat-search', body: { chats: [], complete: true, stopReason: 'complete' } },
     ]);
     const c2 = capture();
     const code2 = await runResolve(['group', '--query', '周报', '--json', '--bin', fSingle.bin], c2.io);
@@ -934,6 +1181,28 @@ describe('resolve-cli：resolve group / resolve user', () => {
     expect(code4).toBe(1);
     expect(c4.json().code).toBe('E_GROUP_LOOKUP_INCOMPLETE');
     expect(c4.json().status).toBe('unknown');
+  });
+
+  test('resolve group：唯一精确命中但 my-groups 不完整 → exit 1 E_GROUP_LOOKUP_INCOMPLETE（stderr 无 ✓）', async () => {
+    const f = fakeDwsRouter([
+      {
+        match: '+my-groups',
+        body: { groups: [GROUP_ITEM], complete: false, stopReason: 'page_limit', hasMore: false },
+      },
+    ]);
+    const c = capture();
+    const code = await runResolve(['group', '--query', '示例群甲', '--json', '--bin', f.bin], c.io);
+    expect(code).toBe(1);
+    const j = c.json();
+    expect(j.ok).toBe(false);
+    expect(j.status).toBe('unknown');
+    expect(j.code).toBe('E_GROUP_LOOKUP_INCOMPLETE');
+    expect(j.complete).toBe(false);
+    expect(j.stopReason).toBe('page_limit');
+    expect(j.candidates).toHaveLength(1);
+    expect(j.candidates[0].openConversationId).toBe('cid_demo_g1');
+    expect(c.stderr()).not.toContain('✓');
+    expect(c.stderr()).toContain('E_GROUP_LOOKUP_INCOMPLETE');
   });
 
   test('resolve user 全部 resolved → exit 0；混合未解析 → exit 1 且逐项保留', async () => {
@@ -1065,15 +1334,26 @@ describe('resolve-cli：read members', () => {
   const MEMBERS_BODY = {
     users: [
       {
-        openDingtalkId: 'oidA0001',
+        // 真实成员形状：无 userId；含 memberGroupNick / memberRoleDesc / memberDingtalkId
+        memberDingtalkId: 'oidA0001',
+        memberEmpName: '示例甲',
+        memberGroupNick: '示例群昵称',
+        memberNick: '甲哥',
+        memberRoleDesc: '示例角色描述',
         name: '示例甲',
         nick: '小甲',
-        memberNick: '甲哥',
-        depts: [{ deptName: '示例部门' }],
+        openDingTalkId: 'oidA0001',
+        role: 'owner',
+        depts: [{ deptId: 'd_demo_1', deptName: '示例部门' }],
         title: '示例职位',
-        memberDingtalkId: 'oidA0001',
       },
-      { openDingTalkId: 'oidA0002', name: '示例乙', nick: '小乙' },
+      {
+        openDingTalkId: 'oidA0002',
+        name: '示例乙',
+        nick: '小乙',
+        memberGroupNick: '示例乙群昵称',
+        memberRoleDesc: '示例普通成员',
+      },
     ],
     bots: [{ openDingtalkId: 'oidB0001', name: '示例机器人' }],
     buckets: { owner: ['oidA0001'], admin: [] },
@@ -1108,9 +1388,14 @@ describe('resolve-cli：read members', () => {
       name: '示例甲',
       nick: '小甲',
       memberNick: '甲哥',
+      memberGroupNick: '示例群昵称',
+      groupNick: '示例群昵称',
+      memberRoleDesc: '示例角色描述',
+      roleDesc: '示例角色描述',
       openDingTalkId: 'oidA0001',
       department: '示例部门',
       title: '示例职位',
+      role: 'owner',
       type: 'user',
     });
     expect(j.bots[0]).toMatchObject({ name: '示例机器人', openDingTalkId: 'oidB0001', type: 'bot' });
@@ -1196,6 +1481,64 @@ describe('resolve-cli：read members', () => {
     expect(j2.matches).toEqual([]);
     expect(j2.found).toBe(false);
     expect(c2.stderr()).toContain('E_MEMBER_NOT_FOUND');
+    expect(j2.hints.join(' ')).not.toContain('userId');
+  });
+
+  test('--query 支持群昵称（memberGroupNick），字段 memberGroupNick/memberRoleDesc 不丢', async () => {
+    const f = fakeDwsRouter([{ match: '+chat-members-list', body: MEMBERS_BODY }]);
+    const c = capture();
+    const code = await runReadMembers(
+      ['--group', 'cid_demo_g1', '--types', 'user,bot', '--query', '示例群昵称', '--json', '--bin', f.bin],
+      c.io,
+    );
+    expect(code).toBe(0);
+    const j = c.json();
+    expect(j.ok).toBe(true);
+    expect(j.found).toBe(true);
+    expect(j.matches).toHaveLength(1);
+    expect(j.matches[0]).toMatchObject({
+      openDingTalkId: 'oidA0001',
+      memberGroupNick: '示例群昵称',
+      groupNick: '示例群昵称',
+      memberRoleDesc: '示例角色描述',
+      roleDesc: '示例角色描述',
+    });
+  });
+
+  test('成员列表不完整且 --query 0 命中 → E_MEMBER_LOOKUP_INCOMPLETE（不报未找到）；1 命中仍 found+warning', async () => {
+    const incompleteBody = {
+      ...MEMBERS_BODY,
+      complete: false,
+      hasMore: true,
+      users: [{ openDingTalkId: 'oidA0001', name: '示例甲', memberGroupNick: '示例群昵称' }],
+      bots: [],
+    };
+    const f = fakeDwsRouter([{ match: '+chat-members-list', body: incompleteBody }]);
+    const c1 = capture();
+    const code1 = await runReadMembers(
+      ['--group', 'cid_demo_g1', '--query', '不存在示例人', '--json', '--bin', f.bin],
+      c1.io,
+    );
+    expect(code1).toBe(1);
+    const j1 = c1.json();
+    expect(j1.ok).toBe(false);
+    expect(j1.code).toBe('E_MEMBER_LOOKUP_INCOMPLETE');
+    expect(j1.message).toContain('不完整');
+    expect(j1.message).not.toContain('群内未找到');
+    expect(j1.warning).toBeTruthy();
+    expect(j1.matches).toEqual([]);
+
+    const c2 = capture();
+    const code2 = await runReadMembers(
+      ['--group', 'cid_demo_g1', '--query', '示例甲', '--json', '--bin', f.bin],
+      c2.io,
+    );
+    expect(code2).toBe(0);
+    const j2 = c2.json();
+    expect(j2.ok).toBe(true);
+    expect(j2.found).toBe(true);
+    expect(j2.matches).toHaveLength(1);
+    expect(j2.warning).toBeTruthy();
   });
 
   test('群名解析：精确唯一 → resolved；歧义 → 输出 resolve 错误 exit 1（不调 members）', async () => {

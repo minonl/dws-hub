@@ -1216,7 +1216,7 @@ function usage() {
   dws-hub read atme  [--days N] [--group <群名|openConversationId>] [--senders a,b] [--chat-id <cid>]
   dws-hub read chat  --conversation-id <cid> [--limit N] [--start <时间>] [--end <时间>] [--order asc|desc] [--page-all]
   dws-hub read search --query <关键词> [--group <群名>] [--conversation-id <cid>] [--days N] [--all-time] [--limit N] [--at-me]
-  dws-hub read members --group <cid|精确群名> [--types user|bot] [--query <姓名|openId|userId>] [--page-limit N] [--json]
+  dws-hub read members --group <cid|精确群名> [--types user|bot] [--query <姓名|群昵称|openDingTalkId>] [--page-limit N] [--json]
   dws-hub read resource --conversation-id <cid> --message-id <msgId> [--resource-id <id>] [--type auto|mediaId|fileId|image|file] --output <相对文件路径> [--overwrite] [--dry-run] [--json]
   dws-hub read resources --conversation-id <cid> --message-id <msgId> --output-dir <相对目录> [--list] [--overwrite] [--dry-run] [--json]
   dws-hub resolve group --query <群名关键词|openConversationId> [--json]    # 只读解析；精确唯一才 resolved，多命中列候选绝不猜

@@ -94,12 +94,12 @@ export function matchGroups(groups, query) {
   return { exact, partial: partial.filter((g) => !exactKeys.has(groupKey(g))) };
 }
 
-/** 候选投影 + 去重 + 封顶（30 条）。 */
-function buildCandidates(groups, source) {
+/** 候选投影 + 去重（按 openConversationId，无则 name/title）+ 封顶（30 条）。 */
+function projectCandidateEntries(entries) {
   const seen = new Set();
   const all = [];
-  for (const g of groups || []) {
-    const p = projectGroup(g, source);
+  for (const e of entries || []) {
+    const p = projectGroup(e?.group, e?.source ?? null);
     const k = p.openConversationId
       ? `cid:${p.openConversationId}`
       : `n:${normalizeName(p.name)}|${normalizeName(p.title)}`;
@@ -109,6 +109,19 @@ function buildCandidates(groups, source) {
   }
   const truncated = all.length > MAX_CANDIDATES;
   return { candidates: all.slice(0, MAX_CANDIDATES), truncated };
+}
+
+/** 兼容旧调用：单一来源的候选投影/去重/封顶。 */
+function buildCandidates(groups, source) {
+  return projectCandidateEntries((groups || []).map((group) => ({ group, source })));
+}
+
+/** 候选来源汇总（单一来源回显该来源；混合来源标 my-groups+chat-search）。 */
+function candidateSourceOf(candidates, fallback) {
+  const sources = [...new Set((candidates || []).map((c) => c?.source).filter(Boolean))];
+  if (sources.length === 0) return fallback;
+  if (sources.length === 1) return sources[0];
+  return 'my-groups+chat-search';
 }
 
 /**
@@ -151,10 +164,14 @@ export function describeGroupFailure(r = {}) {
  *
  * 规则：
  *   · query 以 cid 开头 → conversationInfoByGroup 直查（明确 not found → not_found；其它错误抛出）；
- *   · 否则先 myGroups：仅「规范化后精确同名且唯一」resolved；
- *     多 exact → ambiguous；单 partial → needs_confirmation；多 partial → ambiguous；
- *   · myGroups 无任何匹配（exact/partial 均 0）→ searchGroups 兜底（覆盖 ~15min 同步盲区）：
- *     同规则；仍无 → 全部关键查询 complete 才 not_found，否则 unknown（不得断言不存在）。
+ *   · 否则先 myGroups：exact>1 → ambiguous；exact=1 且 myGroups complete → resolved；
+ *     exact=1 但 myGroups 不完整 → unknown（不得 resolved）；
+ *   · myGroups exact=0（即使有 partial 命中）→ searchGroups 兜底（覆盖 ~15min 同步盲区），
+ *     合并两来源 exact/partial 候选（按 openConversationId 去重）后再判：
+ *       exact 唯一且两查询均 complete → resolved（source=chat-search）；
+ *       exact 多个 → ambiguous；exact 唯一但任一查询不完整 → unknown（保留候选）；
+ *       无 exact：单 partial → needs_confirmation；多 partial → ambiguous；
+ *       无候选：全部 complete 才 not_found，否则 unknown（不得断言不存在）。
  *   · candidates 去重按 openConversationId，封顶 30 条，truncated 标记是否截断。
  *
  * @param {{query:string, bin?:string}} [opts]
@@ -195,56 +212,108 @@ export async function resolveGroup({ query, bin } = {}) {
   const mgComplete = mg.complete === true;
   const mgStop = mg.stopReason ?? null;
   const m = matchGroups(mg.groups, q);
-  if (m.exact.length === 1) {
-    const group = projectGroup(m.exact[0], 'my-groups');
-    return { ...base, ok: true, status: 'resolved', source: 'my-groups', group, complete: mgComplete, stopReason: mgStop };
-  }
+
   if (m.exact.length > 1) {
     const { candidates, truncated } = buildCandidates(m.exact, 'my-groups');
     return { ...base, status: 'ambiguous', source: 'my-groups', candidates, truncated, complete: mgComplete, stopReason: mgStop };
   }
-  if (m.partial.length === 1) {
-    const { candidates, truncated } = buildCandidates(m.partial, 'my-groups');
-    return { ...base, status: 'needs_confirmation', source: 'my-groups', candidates, truncated, complete: mgComplete, stopReason: mgStop };
-  }
-  if (m.partial.length > 1) {
-    const { candidates, truncated } = buildCandidates(m.partial, 'my-groups');
-    return { ...base, status: 'ambiguous', source: 'my-groups', candidates, truncated, complete: mgComplete, stopReason: mgStop };
+  if (m.exact.length === 1) {
+    if (!mgComplete) {
+      // 查询不完整时即使有唯一精确候选也不得 resolved（保留候选/完整信号待复核）
+      const { candidates, truncated } = buildCandidates(m.exact, 'my-groups');
+      return { ...base, status: 'unknown', source: 'my-groups', candidates, truncated, complete: false, stopReason: mgStop };
+    }
+    const group = projectGroup(m.exact[0], 'my-groups');
+    return { ...base, ok: true, status: 'resolved', source: 'my-groups', group, complete: true, stopReason: mgStop };
   }
 
-  /* 2) chat-search 兜底（覆盖新建群同步盲区） */
+  /* 2) exact 0（即使 my-groups 有 partial）→ chat-search 兜底 + 合并两来源候选 */
   const sg = await searchGroups({ query: q, pageAll: true, bin });
   const sgComplete = sg.complete === true;
   const sgStop = sg.stopReason ?? null;
+  const allComplete = mgComplete && sgComplete;
+  const incompleteStop = !mgComplete ? (mgStop ?? sgStop) : (!sgComplete ? (sgStop ?? mgStop) : null);
   const m2 = matchGroups(sg.chats, q);
-  if (m2.exact.length === 1) {
-    const group = projectGroup(m2.exact[0], 'chat-search');
-    return { ...base, ok: true, status: 'resolved', source: 'chat-search', group, complete: sgComplete, stopReason: sgStop };
-  }
-  if (m2.exact.length > 1) {
-    const { candidates, truncated } = buildCandidates(m2.exact, 'chat-search');
-    return { ...base, status: 'ambiguous', source: 'chat-search', candidates, truncated, complete: sgComplete, stopReason: sgStop };
-  }
-  if (m2.partial.length === 1) {
-    const { candidates, truncated } = buildCandidates(m2.partial, 'chat-search');
-    return { ...base, status: 'needs_confirmation', source: 'chat-search', candidates, truncated, complete: sgComplete, stopReason: sgStop };
-  }
-  if (m2.partial.length > 1) {
-    const { candidates, truncated } = buildCandidates(m2.partial, 'chat-search');
-    return { ...base, status: 'ambiguous', source: 'chat-search', candidates, truncated, complete: sgComplete, stopReason: sgStop };
+
+  const exactEntries = [
+    ...m.exact.map((group) => ({ group, source: 'my-groups' })),
+    ...m2.exact.map((group) => ({ group, source: 'chat-search' })),
+  ];
+  if (exactEntries.length > 0) {
+    const exactMerged = projectCandidateEntries(exactEntries);
+    if (exactEntries.length > 1) {
+      return {
+        ...base,
+        status: 'ambiguous',
+        source: candidateSourceOf(exactMerged.candidates, 'my-groups+chat-search'),
+        candidates: exactMerged.candidates,
+        truncated: exactMerged.truncated,
+        complete: allComplete,
+        stopReason: incompleteStop,
+      };
+    }
+    const exact = exactEntries[0];
+    if (!allComplete) {
+      // 任一关键查询不完整 → 不得 resolved/not_found（保留候选 + complete/stopReason）
+      const partialEntries = [
+        ...m.partial.map((group) => ({ group, source: 'my-groups' })),
+        ...m2.partial.map((group) => ({ group, source: 'chat-search' })),
+      ];
+      const merged = projectCandidateEntries([...exactEntries, ...partialEntries]);
+      return {
+        ...base,
+        status: 'unknown',
+        source: candidateSourceOf(merged.candidates, 'my-groups+chat-search'),
+        candidates: merged.candidates,
+        truncated: merged.truncated,
+        complete: false,
+        stopReason: incompleteStop,
+      };
+    }
+    const group = projectGroup(exact.group, 'chat-search');
+    return { ...base, ok: true, status: 'resolved', source: 'chat-search', group, complete: true, stopReason: sgStop };
   }
 
-  /* 3) 都没有：全部完整才 not_found，否则 unknown */
-  if (!(mgComplete && sgComplete)) {
+  /* 3) 无精确命中：合并两来源 partial 候选（去重后再判） */
+  const partialEntries = [
+    ...m.partial.map((group) => ({ group, source: 'my-groups' })),
+    ...m2.partial.map((group) => ({ group, source: 'chat-search' })),
+  ];
+  const partialMerged = projectCandidateEntries(partialEntries);
+  const partialTotal = partialMerged.truncated ? MAX_CANDIDATES + 1 : partialMerged.candidates.length;
+  if (partialTotal === 0) {
+    if (!allComplete) {
+      return {
+        ...base,
+        status: 'unknown',
+        source: 'my-groups+chat-search',
+        complete: false,
+        stopReason: incompleteStop,
+      };
+    }
+    return { ...base, status: 'not_found', source: 'my-groups+chat-search', complete: true, stopReason: null };
+  }
+  const partialSource = candidateSourceOf(partialMerged.candidates, 'my-groups+chat-search');
+  if (partialTotal === 1) {
     return {
       ...base,
-      status: 'unknown',
-      source: 'my-groups+chat-search',
-      complete: false,
-      stopReason: !mgComplete ? (mgStop ?? sgStop) : (sgStop ?? mgStop),
+      status: 'needs_confirmation',
+      source: partialSource,
+      candidates: partialMerged.candidates,
+      truncated: false,
+      complete: allComplete,
+      stopReason: incompleteStop,
     };
   }
-  return { ...base, status: 'not_found', source: 'my-groups+chat-search', complete: true, stopReason: null };
+  return {
+    ...base,
+    status: 'ambiguous',
+    source: partialSource,
+    candidates: partialMerged.candidates,
+    truncated: partialMerged.truncated,
+    complete: allComplete,
+    stopReason: incompleteStop,
+  };
 }
 
 /* ═══════════════════════════════════════════════════════════════════════════
@@ -288,6 +357,9 @@ function projectUser(u, detail = null) {
     jobNumber: u?.jobNumber ?? d.jobNumber ?? null,
     labels: d.labels ?? u?.labels ?? null,
     orgMasterDisplayName: d.orgMasterDisplayName ?? u?.orgMasterDisplayName ?? null,
+    isAdmin: d.isAdmin ?? u?.isAdmin ?? null,
+    orgName: d.orgName ?? u?.orgName ?? null,
+    orgId: d.orgId ?? u?.orgId ?? null,
   };
 }
 
@@ -302,10 +374,16 @@ function projectUser(u, detail = null) {
 export function projectMember(u, kind) {
   const m = u && typeof u === 'object' ? u : {};
   const type = kind || m.type || m.memberType || 'user';
+  const memberGroupNick = m.memberGroupNick ?? m.groupNick ?? null;
+  const memberRoleDesc = m.memberRoleDesc ?? m.roleDesc ?? null;
   return {
     name: m.name ?? m.memberEmpName ?? m.orgUserName ?? m.nick ?? null,
     nick: m.nick ?? null,
     memberNick: m.memberNick ?? m.memberNickName ?? null,
+    memberGroupNick,
+    groupNick: m.groupNick ?? memberGroupNick,
+    memberRoleDesc,
+    roleDesc: m.roleDesc ?? memberRoleDesc,
     openDingTalkId: m.openDingTalkId ?? m.openDingtalkId ?? m.memberDingtalkId ?? null,
     userId: m.userId ?? m.orgUserId ?? m.memberUserId ?? null,
     title: m.title ?? m.orgTitle ?? m.memberTitle ?? null,
@@ -434,12 +512,40 @@ function dedupeUserList(users) {
   return out;
 }
 
-/** 单命中精确判断：query 规范化后与 name/flowerName/nick/jobNumber 任一精确相等（不用 title）。 */
+/**
+ * 单命中精确判断：query 规范化后与下列身份字段任一精确相等 → resolved：
+ * name / flowerName / nick / userId / orgUserId / openDingTalkId / jobNumber（不用 title）。
+ * 真实 contact user search 不返回 jobNumber（需详情补齐后再判）。
+ */
 function isExactUserMatch(query, u) {
   const q = normalizeName(query);
   if (!q) return false;
-  return [u?.name, u?.flowerName, u?.nick, u?.jobNumber]
-    .some((v) => v != null && normalizeName(v) === q);
+  return [
+    u?.name, u?.flowerName, u?.nick,
+    u?.userId, u?.orgUserId,
+    u?.openDingTalkId, u?.openDingtalkId,
+    u?.jobNumber,
+  ].some((v) => v != null && normalizeName(v) === q);
+}
+
+/** 从 getUsersByIds 结果中挑出对应用户详情（按 id 优先，唯一同名次之，单条兜底）。 */
+function pickDetailForUser(details, u) {
+  if (!Array.isArray(details) || details.length === 0) return null;
+  const ids = [u?.userId, u?.orgUserId, u?.openDingTalkId, u?.openDingtalkId]
+    .filter((v) => v != null && String(v).trim() !== '')
+    .map((v) => String(v).trim());
+  for (const d of details) {
+    if (!d || typeof d !== 'object') continue;
+    for (const k of [d.orgUserId, d.userId, d.openDingTalkId, d.openDingtalkId]) {
+      if (k != null && String(k).trim() !== '' && ids.includes(String(k).trim())) return d;
+    }
+  }
+  const nm = normalizeName(u?.name ?? u?.orgUserName ?? null);
+  if (nm) {
+    const sameName = details.filter((d) => normalizeName(d?.orgUserName ?? d?.name ?? d?.nick ?? null) === nm);
+    if (sameName.length === 1) return sameName[0];
+  }
+  return details.length === 1 ? details[0] : null;
 }
 
 /** 多命中时补齐部门/职位/花名等详情（分批 ≤50），返回投影候选列表。 */
@@ -500,20 +606,20 @@ function summarizeUserFailure(results) {
       return {
         code: 'E_USER_AMBIGUOUS',
         message: `用户查询「${bad.query}」命中多个候选（${bad.candidates.length} 个），未自动选择`,
-        hints: ['用完整姓名/工号或 openDingTalkId 再查', '候选见 results[].candidates'],
+        hints: ['用完整姓名/工号或 userId 再查', '候选见 results[].candidates'],
       };
     }
     if (bad.status === 'needs_confirmation') {
       return {
         code: 'E_USER_CONFIRM_REQUIRED',
         message: `用户查询「${bad.query}」仅有非精确候选，需确认`,
-        hints: ['确认候选后改用完整姓名/工号或 openDingTalkId'],
+        hints: ['确认候选后改用完整姓名/工号或 userId'],
       };
     }
     return {
       code: 'E_USER_NOT_FOUND',
       message: `未找到匹配「${bad.query}」的用户`,
-      hints: ['核对姓名/工号；可先 read members 查看群成员'],
+      hints: ['核对姓名/工号/userId；可先 read members 查看群成员'],
     };
   }
   const notIn = results.find((r) => r.inGroup === false);
@@ -533,8 +639,10 @@ function summarizeUserFailure(results) {
  * 规则：
  *   · 每 query 调 searchUsers：
  *       0 → not_found；
- *       1 → 与 name/flowerName/nick/jobNumber 精确相等 → resolved；否则 needs_confirmation（不自动确认）；
- *       >1 → getUsersByIds 补部门/职位/花名，全部列为 candidates，ambiguous（不自选）。
+ *       1 → 与 name/flowerName/nick/userId/openDingTalkId/jobNumber 精确相等 → resolved；
+ *           否则若有 userId 调 getUsersByIds 解包 orgEmployeeModel 后核对 jobNumber/orgUserName，
+ *           命中 → resolved；仍不匹配 → needs_confirmation（不自动确认）；
+ *       >1 → getUsersByIds 补部门/职位/花名/工号/isAdmin，全部列为 candidates，ambiguous（不自选）。
  *   · 给了 group：
  *       cid 开头 → 直接 conversation-id；否则 resolveGroup 要求 status=resolved，否则返回整体 group 错误（ok:false）；
  *       一次性拉 groupMembers({memberTypes:'user'})，resolved 用户按 openDingTalkId/userId 匹配（不按姓名）：
@@ -632,8 +740,23 @@ export async function resolveUser({ queries, group, bin } = {}) {
     }
     if (users.length === 1) {
       const u = users[0];
-      const proj = projectUser(u);
-      if (isExactUserMatch(q, u)) {
+      let proj = projectUser(u);
+      let exact = isExactUserMatch(q, u);
+      if (!exact) {
+        // 真实 contact user search 无 jobNumber：单候选按 userId 补详情后再判工号/姓名
+        const uid = u?.userId ?? u?.orgUserId ?? null;
+        if (uid != null && String(uid).trim() !== '') {
+          const got = await getUsersByIds({ ids: [String(uid).trim()], bin });
+          const detail = pickDetailForUser(got, u);
+          if (detail) {
+            proj = projectUser(u, detail);
+            const qn = normalizeName(q);
+            exact = [detail.jobNumber, detail.orgUserName, detail.orgUserId, detail.userId]
+              .some((v) => v != null && normalizeName(v) === qn);
+          }
+        }
+      }
+      if (exact) {
         const ms = members ? checkMembership({ user: proj, members }) : null;
         results.push({
           query: q,
@@ -645,6 +768,7 @@ export async function resolveUser({ queries, group, bin } = {}) {
           hint: ms ? ms.hint : null,
         });
       } else {
+        const label = proj.name ?? proj.orgUserName ?? proj.userId ?? '?';
         results.push({
           query: q,
           status: 'needs_confirmation',
@@ -652,7 +776,7 @@ export async function resolveUser({ queries, group, bin } = {}) {
           candidates: [proj],
           inGroup: null,
           group: groupProj,
-          hint: `「${q}」唯一候选「${proj.name ?? proj.openDingTalkId ?? '?'}」与查询不完全一致；请确认后改用完整姓名/工号或 openDingTalkId`,
+          hint: `「${q}」唯一候选「${label}」与查询不完全一致；请确认后改用完整姓名/工号或 userId`,
         });
       }
       continue;
@@ -665,7 +789,7 @@ export async function resolveUser({ queries, group, bin } = {}) {
       candidates,
       inGroup: null,
       group: groupProj,
-      hint: `「${q}」命中 ${candidates.length} 个用户，未自动选择；请用完整姓名/工号或 openDingTalkId 再查`,
+      hint: `「${q}」命中 ${candidates.length} 个用户，未自动选择；请用完整姓名/工号或 userId 再查`,
     });
   }
 

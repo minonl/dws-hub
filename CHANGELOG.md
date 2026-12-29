@@ -10,12 +10,12 @@ All notable changes to this project are documented here.
 
 - **`read resource` / `read resources`**（消息资源下载）：
   - 从消息 `resourceRefs` 下载图片/视频/语音/文件（单资源 / 批量 / `--list` 只列不下载）；
-  - 路径安全双保险（只允许工作目录内相对路径，拒绝对路径、`..`、控制字符、符号链接逃逸），默认不覆盖、显式 `--overwrite` 才覆盖，不传 `--yes`；下载后 stat 校验文件存在且非空（防假成功）；
+  - 路径安全双保险（只允许工作目录内相对路径，拒绝对路径、`..`、控制字符、符号链接逃逸），默认不覆盖、显式 `--overwrite` 才覆盖，不传 `--yes`；下载后校验文件存在非空 + `localPath`/`sizeBytes` 一致性 + overwrite 必须观察到文件实际变化（防假成功）；批量全部鉴权失败聚合 exit 4；
   - 默认真下载（`--dry-run` 只预览）；单资源省略 `--resource-id` 时 0 个 / 多个（`E_AMBIGUOUS_RESOURCE` 列 candidates，不猜）都有明确错误码。
 - **`resolve group` / `resolve user` / `read members`**（群/人/群成员只读解析）：
-  - 群解析只认精确唯一（或显式 cid）为 resolved；多命中/模糊/单候选非精确一律列 candidates + exit 1（不猜）；先 `my-groups`，0 精确再用 `chat-search` 兜底，分页不完整时不误报 `not_found`；
-  - 用户解析支持重复/逗号 `--query`（单批 ≤20）、同名多命中用 `contact user get --ids` 补部门/职位后列候选、`--group` 一次性校验成员是否在群（按 openDingTalkId/userId，不按姓名；成员不完整给出 `inGroup:null` 而非诬判）；
-  - `read members` 显式查群成员（只读、不缓存、字段最小投影），`--query` 命中/多命中/无命中三态明确；
+  - 群解析只认精确唯一（或显式 cid）且查询完整（complete）为 resolved；多命中/模糊/单候选非精确一律列 candidates + exit 1（不猜）；先 `my-groups`，0 精确（即使有 partial）也走 `chat-search` 兜底并合并去重；分页不完整时既不复报 `not_found` 也不误判 resolved（`E_GROUP_LOOKUP_INCOMPLETE`）；
+  - 用户解析支持重复/逗号 `--query`（单批 ≤20）、`name/nick/flowerName/userId/openDingTalkId/工号`（工号经 `contact user get --ids` 详情补全校验）精确匹配；同名多命中 enrich 时展平真实 `orgEmployeeModel`（部门/职位/工号/管理员等）后列候选；`--group` 一次性校验成员是否在群（按 openDingTalkId，不按姓名；成员不完整给出 `inGroup:null` 而非诬判）；
+  - `read members` 显式查群成员（只读、不缓存、字段最小投影，保留群昵称/角色描述），`--query` 支持姓名/群昵称/openDingTalkId，命中/多命中/无命中三态明确；成员列表不完整且 0 命中返回 `E_MEMBER_LOOKUP_INCOMPLETE`（不误报不存在）；
   - 以上全部不建 hub DB、不落盘。
 - **`send reply --at <openId>…`**（引用回复额外 @，可多人）：
   - 接口自动 @ 被回复人；额外 `--at` 透传 `--at-open-dingtalk-ids`（dws 自动补齐占位符，正文不要写 `<@id>`）；

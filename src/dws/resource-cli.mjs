@@ -43,7 +43,14 @@ function normalizeIo(io = {}) {
     stderr: io.stderr || process.stderr,
     env: io.env || process.env,
     cwd: io.cwd || process.cwd(),
+    // 仅测试/内部注入用：覆盖 dws 默认超时（不改变 CLI 参数契约）
+    timeoutMs: Number.isFinite(io.timeoutMs) && io.timeoutMs > 0 ? io.timeoutMs : undefined,
   };
+}
+
+/** 把可选的 io.timeoutMs 透传给模块调用（未注入时不传，使用模块默认 300000ms）。 */
+function timeoutOpt(io) {
+  return io.timeoutMs ? { timeoutMs: io.timeoutMs } : {};
 }
 
 function writeStream(stream, text) {
@@ -224,7 +231,7 @@ export async function runReadResource(argv = [], ioIn = {}) {
         typeSource = 'dws-default';
       }
     } else {
-      const fr = await fetchMessageResources({ messageId, bin, cwd: io.cwd });
+      const fr = await fetchMessageResources({ messageId, bin, cwd: io.cwd, ...timeoutOpt(io) });
       if (!fr.ok) throwFromFetch(fr);
       const sel = resolveResourceSelection(fr.refs, null);
       if (!sel.ok) {
@@ -281,7 +288,7 @@ export async function runReadResource(argv = [], ioIn = {}) {
 
     const r = await downloadResource({
       type, resourceId, messageId: resMessageId, conversationId: resConversationId,
-      output, overwrite, bin, cwd: io.cwd,
+      output, overwrite, bin, cwd: io.cwd, ...timeoutOpt(io),
     });
     if (!r.ok) throwFromDownload(r);
 
@@ -346,7 +353,7 @@ export async function runReadResources(argv = [], ioIn = {}) {
     if (!vp.ok) throw new CliErr('E_BAD_OUTPUT_PATH', vp.message, { hint: vp.hint, exit: 2 });
     const outputDir = vp.rel;
 
-    const fr = await fetchMessageResources({ messageId, bin, cwd: io.cwd });
+    const fr = await fetchMessageResources({ messageId, bin, cwd: io.cwd, ...timeoutOpt(io) });
     if (!fr.ok) throwFromFetch(fr);
     const refs = fr.refs;
 
@@ -446,6 +453,7 @@ export async function runReadResources(argv = [], ioIn = {}) {
         overwrite,
         bin,
         cwd: io.cwd,
+        ...timeoutOpt(io),
       });
       if (r.ok) {
         results.push({
@@ -476,15 +484,35 @@ export async function runReadResources(argv = [], ioIn = {}) {
       writeStream(io.stderr, `[dws-hub ${command}] ✓ 已下载 ${succeeded}/${refs.length} 个资源 → ${outputDir}\n`);
       return 0;
     }
+
+    const authFailed = results.filter((x) => !x.ok && (x.code === 'E_AUTH' || x.exit === 4)).length;
+
+    // 全部失败且全部是鉴权失败（E_AUTH/exit4）→ 与单资源同口径 exit 4 / code E_AUTH（保留 results）
+    if (succeeded === 0 && authFailed === failed) {
+      const message = `资源下载鉴权失败：全部 ${failed} 项失败（dws 鉴权/登录态不可用）`;
+      emitEnvelope(io, {
+        ok: false, command, dryRun: false,
+        conversationId, messageId, outputDir,
+        code: 'E_AUTH', message,
+        count: refs.length, succeeded, failed, authFailed, results,
+      }, json);
+      writeStream(io.stderr, `[dws-hub ${command}] ✗ E_AUTH: ${message}\n  提示：检查 dws 登录态（dws auth status）\n`);
+      return 4;
+    }
+
     const code = succeeded > 0 ? 'E_PARTIAL_FAILED' : 'E_RESOURCE_DOWNLOAD_FAILED';
     const message = `资源下载未全部成功：成功 ${succeeded}，失败 ${failed}（共 ${refs.length} 个）`;
+    const hint = authFailed > 0
+      ? `其中 ${authFailed} 项因鉴权/登录态失效失败（检查 dws auth status）`
+      : null;
     emitEnvelope(io, {
       ok: false, command, dryRun: false,
       conversationId, messageId, outputDir,
       code, message,
-      count: refs.length, succeeded, failed, results,
+      ...(hint ? { hint } : {}),
+      count: refs.length, succeeded, failed, authFailed, results,
     }, json);
-    writeStream(io.stderr, `[dws-hub ${command}] ✗ ${code}: ${message}\n`);
+    writeStream(io.stderr, `[dws-hub ${command}] ✗ ${code}: ${message}${hint ? `\n  提示：${hint}` : ''}\n`);
     return 1;
   } catch (e) {
     return emitFailure(io, command, e, json);

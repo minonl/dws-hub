@@ -82,11 +82,20 @@ function hasErrorEnvelope(data) {
   return typeof e === 'object' && Object.keys(e).length > 0;
 }
 
+/** 超时后先温和 SIGTERM（让 Node 包装器转发给 detached vendor 子进程），~2s 未退再 SIGKILL。 */
+const KILL_GRACE_MS = 2000;
+/** 资源类 dws 调用默认超时：至少 5 分钟（文件传输可能很慢）。 */
+const DEFAULT_TIMEOUT_MS = 300_000;
+
 /**
  * 调 dws 并解析 JSON（支持 cwd；不修改 dws.mjs）。
+ *
+ * 超时处理：先 `SIGTERM`（给 detached vendor 包装器转发机会），等待 `KILL_GRACE_MS`（2s）
+ * 仍未退出则 `SIGKILL`；promise 只 resolve 一次（错误 type 恒为 `timeout` → E_INTERNAL/exit5）。
+ *
  * @returns {Promise<{ok:boolean, data:object, raw:string, code:number|null, parsed:boolean}>}
  */
-function invokeDwsJson(args, { bin = 'dws', cwd, timeoutMs = 60_000 } = {}) {
+function invokeDwsJson(args, { bin = 'dws', cwd, timeoutMs = DEFAULT_TIMEOUT_MS } = {}) {
   return new Promise((resolvePromise) => {
     let child;
     try {
@@ -96,29 +105,44 @@ function invokeDwsJson(args, { bin = 'dws', cwd, timeoutMs = 60_000 } = {}) {
       return;
     }
     let out = '', err = '', done = false;
-    const timer = setTimeout(() => {
+    let timer = null;
+    let killTimer = null;
+    const timeoutResult = () => ({
+      ok: false, data: { error: { type: 'timeout' } }, raw: out || err, code: null, parsed: false,
+    });
+    const settle = (res) => {
       if (done) return;
       done = true;
-      try { child.kill('SIGKILL'); } catch { /* noop */ }
-      resolvePromise({ ok: false, data: { error: { type: 'timeout' } }, raw: out || err, code: null, parsed: false });
+      if (timer) clearTimeout(timer);
+      if (killTimer) clearTimeout(killTimer);
+      resolvePromise(res);
+    };
+    timer = setTimeout(() => {
+      if (done) return;
+      try { child.kill('SIGTERM'); } catch { /* noop */ }
+      killTimer = setTimeout(() => {
+        if (done) return;
+        try { child.kill('SIGKILL'); } catch { /* noop */ }
+        settle(timeoutResult());
+      }, KILL_GRACE_MS);
     }, timeoutMs);
     child.stdout.on('data', (d) => { out += d; });
     child.stderr.on('data', (d) => { err += d; });
     child.on('error', (e) => {
       if (done) return;
-      done = true;
-      clearTimeout(timer);
-      resolvePromise({ ok: false, data: { error: { type: 'spawn_error', message: String(e?.message || e) } }, raw: '', code: null, parsed: false });
+      // 超时后 child 再报错/退出：仍按 timeout 收口，不翻成 spawn_error
+      if (timer && killTimer) { settle(timeoutResult()); return; }
+      settle({ ok: false, data: { error: { type: 'spawn_error', message: String(e?.message || e) } }, raw: '', code: null, parsed: false });
     });
     child.on('close', (code) => {
       if (done) return;
-      done = true;
-      clearTimeout(timer);
+      // 已触发超时（如收到 SIGTERM 后退出）：一律按 timeout 收口，绝不把半截输出当成功
+      if (killTimer) { settle(timeoutResult()); return; }
       const { data, raw, parsed } = parseDwsOutput(out, err);
       const ok = code === 0 && parsed
         && !(data && (data.ok === false || data.success === false || data.outcome === 'failure'))
         && !hasErrorEnvelope(data);
-      resolvePromise({ ok, data, raw, code, parsed });
+      settle({ ok, data, raw, code, parsed });
     });
   });
 }
@@ -502,7 +526,7 @@ function pickMessages(payload) {
  * @returns {Promise<object>} 成功：`{ok:true, message, messages, refs, failures, failedCount, complete, raw, data, argv}`；
  *   失败：`{ok:false, code, exit, message, hint?, detail?, raw?, data?, argv}`
  */
-export async function fetchMessageResources({ messageId, bin = 'dws', cwd, timeoutMs = 90_000 } = {}) {
+export async function fetchMessageResources({ messageId, bin = 'dws', cwd, timeoutMs = DEFAULT_TIMEOUT_MS } = {}) {
   if (!messageId) {
     return { ok: false, code: 'E_MISSING_ARG', exit: 2, message: 'fetchMessageResources：缺少 messageId' };
   }
@@ -555,11 +579,38 @@ function pickDwsField(d, key) {
   return null;
 }
 
+/** dws 报告的 localPath（相对 cwd 或绝对）是否指向目标文件（逐字或 realpath 一致）。 */
+function sameReportedPath(cwd, targetAbs, reported) {
+  if (typeof reported !== 'string' || reported.trim() === '') return true;
+  const resolved = resolve(cwd, reported);
+  if (resolved === targetAbs) return true;
+  try {
+    return realpathSync(resolved) === realpathSync(targetAbs);
+  } catch {
+    return false;
+  }
+}
+
+function verifyFail(vp, argv, r, why) {
+  return {
+    ok: false, code: 'E_DOWNLOAD_VERIFY', exit: 1,
+    message: `下载校验失败：${why}（${vp.rel}）`,
+    hint: '检查 dws 版本/输出路径权限；可用 --dry-run 核对 argv',
+    output: vp.rel, path: vp.abs, argv, raw: r.raw ?? '', data: r.data ?? null,
+  };
+}
+
 /**
  * 下载单个资源到 `output`（工作目录内相对文件路径）。
  *
  * 流程：路径安全校验 → 若目标已存在且未 overwrite → E_OUTPUT_EXISTS(1)（零 spawn）→
- *       spawn dws 下载 → 失败映射 3/4/5 → stat 目标文件（不存在或 size<=0 → E_DOWNLOAD_VERIFY(1)）。
+ *       记录覆盖前 stat（size/mtimeMs/ino）→ spawn dws 下载 → 失败映射 3/4/5 →
+ *       校验目标文件：
+ *         · 必须存在、是普通文件、size>0；
+ *         · 响应含 `localPath`（字符串）→ 解析后必须等于目标路径（或 realpath 一致）；
+ *         · 响应含 `sizeBytes`（数字）→ 必须等于实际 stat.size；
+ *         · --overwrite 且目标原先存在 → size/mtimeMs/ino 至少一项必须变化（防 dws 假成功不改旧文件）；
+ *       失败一律 `E_DOWNLOAD_VERIFY`(1)。
  *
  * @returns {Promise<object>} 成功：`{ok:true, output, path, bytes, overwritten, argv, raw, data,
  *   dws:{localPath,messageId,messageVerified,resourceId,resourceType,sizeBytes}, localPath, messageVerified, sizeBytes}`；
@@ -567,7 +618,7 @@ function pickDwsField(d, key) {
  */
 export async function downloadResource({
   type, resourceId, messageId, conversationId, output, overwrite = false,
-  bin = 'dws', cwd = process.cwd(), timeoutMs = 120_000,
+  bin = 'dws', cwd = process.cwd(), timeoutMs = DEFAULT_TIMEOUT_MS,
 } = {}) {
   const vp = validateRelativePath(output, { cwd, requireFile: true });
   if (!vp.ok) return { ok: false, code: vp.code, exit: 2, message: vp.message, hint: vp.hint };
@@ -586,6 +637,16 @@ export async function downloadResource({
       hint: '换一个输出路径，或加 --overwrite 显式覆盖',
     };
   }
+  // 覆盖前快照（size / mtimeMs / ino）：dws 假成功不改文件时必须能识别出来
+  let before = null;
+  if (existedBefore && overwrite) {
+    try {
+      const b = statSync(vp.abs);
+      before = { size: b.size, mtimeMs: b.mtimeMs, ino: b.ino };
+    } catch {
+      before = null;
+    }
+  }
 
   const argv = buildResourceDownloadArgs({
     type, resourceId, messageId, conversationId,
@@ -601,20 +662,6 @@ export async function downloadResource({
     };
   }
 
-  let st = null;
-  try { st = statSync(vp.abs); } catch { st = null; }
-  if (!st || !st.isFile() || st.size <= 0) {
-    const why = !st
-      ? '目标文件不存在'
-      : (!st.isFile() ? '目标路径不是普通文件' : `目标文件大小为 ${st.size} 字节`);
-    return {
-      ok: false, code: 'E_DOWNLOAD_VERIFY', exit: 1,
-      message: `下载校验失败：dws 返回成功，但${why}（${vp.rel}）`,
-      hint: '检查 dws 版本/输出路径权限；可用 --dry-run 核对 argv',
-      output: vp.rel, path: vp.abs, argv, raw: r.raw ?? '', data: r.data ?? null,
-    };
-  }
-
   const d = r.data && typeof r.data === 'object' ? r.data : {};
   const dws = {
     localPath: pickDwsField(d, 'localPath'),
@@ -624,6 +671,38 @@ export async function downloadResource({
     resourceType: pickDwsField(d, 'resourceType'),
     sizeBytes: pickDwsField(d, 'sizeBytes'),
   };
+
+  let st = null;
+  try { st = statSync(vp.abs); } catch { st = null; }
+  if (!st || !st.isFile() || st.size <= 0) {
+    const why = !st
+      ? 'dws 返回成功，但目标文件不存在'
+      : (!st.isFile() ? 'dws 返回成功，但目标路径不是普通文件' : `dws 返回成功，但目标文件大小为 ${st.size} 字节`);
+    return verifyFail(vp, argv, r, why);
+  }
+
+  // localPath 指向校验：dws 报告的路径必须就是目标文件（防「写去别处但自称成功」）
+  if (typeof dws.localPath === 'string' && dws.localPath.trim() !== ''
+    && !sameReportedPath(vp.cwd, vp.abs, dws.localPath)) {
+    return verifyFail(vp, argv, r, `dws 返回的 localPath 与目标路径不一致（localPath=${dws.localPath}）`);
+  }
+
+  // sizeBytes 校验：声明的字节数必须与实际文件一致
+  if (typeof dws.sizeBytes === 'number' && Number.isFinite(dws.sizeBytes)
+    && dws.sizeBytes !== st.size) {
+    return verifyFail(vp, argv, r, `dws 返回的 sizeBytes=${dws.sizeBytes} 与实际文件大小 ${st.size} 不一致`);
+  }
+
+  // --overwrite 且原文件存在：必须观察到文件确实被改写（size / mtimeMs / ino 任一变化）
+  if (before) {
+    const unchanged = before.size === st.size
+      && before.mtimeMs === st.mtimeMs
+      && before.ino === st.ino;
+    if (unchanged) {
+      return verifyFail(vp, argv, r, '--overwrite 后目标文件未发生变化（dws 假成功，旧文件未被替换）');
+    }
+  }
+
   return {
     ok: true,
     dryRun: false,

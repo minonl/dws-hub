@@ -17,14 +17,13 @@ in your output.
 ## 0. Setup
 
 ```bash
-# 0.1.0 is not on npm yet — run from source:
-git clone https://github.com/minonl/dws-hub.git && cd dws-hub
-bun bin/dws-hub.mjs --help
-bun link                    # optional: puts `dws-hub` on PATH
-
-# after publication:
 bun add -g dws-hub
-bunx dws-hub --help
+dws-hub --help
+
+# or run from source:
+# git clone https://github.com/minonl/dws-hub.git && cd dws-hub
+# bun bin/dws-hub.mjs --help
+# bun link                    # optional: puts `dws-hub` on PATH
 ```
 
 Then: `dws-hub doctor`（bun / dws / auth / data root / inbox / service）.
@@ -46,7 +45,7 @@ dws-hub read search --query "keyword" [--group "<name|cid>"] [--days 7] [--at-me
 # group / member / user lookups (read-only, never guess on ambiguity)
 dws-hub resolve group --query "<group name|cid>"          # exact unique → resolved; multiple → candidates
 dws-hub resolve user  --query "<name>" [--query "…"] [--group "<name|cid>"]   # batch ≤20; checks membership
-dws-hub read members  --group "<name|cid>" [--types user|bot] [--query "<name|openId|userId>"]
+dws-hub read members  --group "<name|cid>" [--types user|bot] [--query "<name|group nick|openDingTalkId>"]
 
 # message resources (images / videos / voice / files)
 dws-hub read resource  --conversation-id "<cid>" --message-id "<msgId>" \
@@ -56,8 +55,9 @@ dws-hub read resources --conversation-id "<cid>" --message-id "<msgId>" --output
 
 Output is JSON: `{ ok, command, count, messages, … }`. **Check `count` and `complete/stopReason`
 before concluding "nothing there"** — incomplete ≠ empty. `resolve group` / `resolve user` are
-**never-guess**: a non-unique or non-exact match returns candidates + exit 1; pass the exact name or
-cid after the user confirms. `read resource(s)` defaults to real download (pass `--dry-run` to
+**never-guess**: a non-unique, non-exact or incomplete lookup returns candidates / unknown + exit 1
+(never `resolved` without a complete exact-unique match); pass the exact name or cid after the user
+confirms. `read resource(s)` defaults to real download (pass `--dry-run` to
 preview); `--output` must be a relative file path inside the working directory, never absolute or `..`,
 and existing files are refused unless `--overwrite`.
 

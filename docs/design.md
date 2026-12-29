@@ -84,9 +84,10 @@ Single SQLite database (`<data root>/db/dws-hub.db`, WAL) with two families:
   existing files are refused unless `--overwrite`; no `--yes` is passed to dws; post-download stat
   verifies the file exists and is non-empty. Real download by default (`--dry-run` previews).
 - **Never-guess lookups (`resolve group` / `resolve user` / `read members`)** — read-only, no DB or
-  cache. Only an exact unique match (or an explicit conversation id) is `resolved`; multiple or fuzzy
-  matches return candidates with exit 1. Member checks use stable ids (openDingTalkId/userId), and an
-  incomplete member list yields `inGroup=null` rather than a false negative.
+  cache. Only a complete exact-unique match (or an explicit conversation id) is `resolved`; multiple,
+  fuzzy or incomplete lookups return candidates / `unknown` with exit 1 (never a false `not_found`
+  or `resolved`). Member checks use stable ids (openDingTalkId; member userId only when the member
+  payload carries it), and an incomplete member list yields `inGroup=null` rather than a false negative.
 - **Reply extra mentions (`send reply --at`)** — the API auto-mentions the replied author; explicit
   `--at` values are forwarded to `--at-open-dingtalk-ids` (dws auto-fills placeholders; the body must
   not contain `<@id>`). The mention budget counts only explicit `--at` (≤3 normal, 4–10 need

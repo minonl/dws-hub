@@ -38,12 +38,14 @@ function makeFake({
   mgetMode = 'file',
   mgetPayload = null,
   failResourceId = '',
+  authResourceId = '',
 } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'dws-resource-test-'));
   const cwd = join(root, 'cwd');
   mkdirSync(cwd);
   const log = join(root, 'calls.log');
   const mgetFile = join(root, 'mget.json');
+  const termMark = join(root, 'term.mark');
   if (mgetPayload !== null) {
     writeFileSync(mgetFile, typeof mgetPayload === 'string' ? mgetPayload : JSON.stringify(mgetPayload));
   }
@@ -55,6 +57,8 @@ MGET_FILE=${shq(mgetFile)}
 MGET_MODE=${shq(mgetMode)}
 DL_MODE=${shq(downloadMode)}
 FAIL_RID=${shq(failResourceId)}
+AUTH_RID=${shq(authResourceId)}
+TERM_MARK=${shq(termMark)}
 EXPECT_PWD=${shq(cwdReal)}
 if [ "$(pwd -P)" != "$EXPECT_PWD" ]; then
   printf '%s\\n' '{"error":{"message":"wrong cwd"}}' >&2
@@ -90,6 +94,14 @@ case "$1 $2" in
         fi
       done
     fi
+    if [ -n "$AUTH_RID" ]; then
+      for a in "$@"; do
+        if [ "$a" = "$AUTH_RID" ]; then
+          printf '%s\\n' '{"error":{"category":"auth","message":"unauthorized"}}' >&2
+          exit 1
+        fi
+      done
+    fi
     case "$DL_MODE" in
       ok)
         mkdir -p "$(dirname "$out")"
@@ -103,6 +115,28 @@ case "$1 $2" in
         mkdir -p "$(dirname "$out")"
         : > "$out"
         printf '{"ok":true,"localPath":"%s","messageId":"msg_demo","messageVerified":true,"resourceId":"@res_demo","resourceType":"mediaId","sizeBytes":0}\\n' "$out"
+        ;;
+      unchanged)
+        sz=$(wc -c < "$out" | tr -d ' ')
+        printf '{"ok":true,"localPath":"%s","messageId":"msg_demo","messageVerified":true,"resourceId":"@res_demo","resourceType":"mediaId","sizeBytes":%s}\\n' "$out" "$sz"
+        ;;
+      badsize)
+        mkdir -p "$(dirname "$out")"
+        printf 'FAKEDATA-12' > "$out"
+        printf '{"ok":true,"localPath":"%s","messageId":"msg_demo","messageVerified":true,"resourceId":"@res_demo","resourceType":"mediaId","sizeBytes":999}\\n' "$out"
+        ;;
+      badpath)
+        mkdir -p "$(dirname "$out")"
+        printf 'FAKEDATA-12' > "$out"
+        printf '{"ok":true,"localPath":"out/elsewhere.bin","messageId":"msg_demo","messageVerified":true,"resourceId":"@res_demo","resourceType":"mediaId","sizeBytes":11}\\n'
+        ;;
+      term)
+        trap 'printf TERM > "$TERM_MARK"; exit 143' TERM
+        while :; do sleep 0.2; done
+        ;;
+      ignoreterm)
+        trap '' TERM
+        while :; do sleep 0.2; done
         ;;
       fail) printf '%s\\n' '{"error":{"category":"api","message":"download failed"}}' >&2; exit 1 ;;
       auth) printf '%s\\n' '{"error":{"category":"auth","message":"unauthorized"}}' >&2; exit 1 ;;
@@ -118,7 +152,7 @@ esac
 `;
   writeFileSync(fake, script);
   chmodSync(fake, 0o755);
-  return { root, cwd, log, fake, mgetFile };
+  return { root, cwd, log, fake, mgetFile, termMark };
 }
 
 function readCalls(logFile) {
@@ -1152,6 +1186,131 @@ test('CLI read resources：mget 失败映射 3/4/5 且 0 消息 → E_MESSAGE_NO
     assert.equal(x.envelope.code, code, mode);
     assert.equal(x.calls.length, 1, mode);
   }
+});
+
+/* ══ 6. redteam 修复：--overwrite 假成功 / 批量鉴权聚合 / 超时 SIGTERM→SIGKILL ══ */
+
+test('CLI read resource：--overwrite 旧文件 + dws 假成功不改文件 → E_DOWNLOAD_VERIFY exit 1', async () => {
+  const env = makeFake({ downloadMode: 'unchanged' });
+  mkdirSync(join(env.cwd, 'out'));
+  writeFileSync(join(env.cwd, 'out', 'stale.bin'), 'OLD5!');
+  const t = await cliSingle(env, [
+    '--conversation-id', 'cid_demo', '--message-id', 'msg_demo',
+    '--resource-id', '@res_demo', '--output', 'out/stale.bin', '--overwrite',
+  ]);
+  assert.equal(t.code, 1);
+  assert.equal(t.envelope.ok, false);
+  assert.equal(t.envelope.code, 'E_DOWNLOAD_VERIFY');
+  assert.equal(t.calls.length, 1);
+  assert.equal(readFileSync(join(env.cwd, 'out', 'stale.bin'), 'utf8'), 'OLD5!');
+});
+
+test('CLI read resource：dws 返回的 sizeBytes / localPath 与实际不一致 → E_DOWNLOAD_VERIFY exit 1', async () => {
+  const envSize = makeFake({ downloadMode: 'badsize' });
+  const ts = await cliSingle(envSize, [
+    '--conversation-id', 'cid_demo', '--message-id', 'msg_demo',
+    '--resource-id', '@res_demo', '--output', 'out/size.bin',
+  ]);
+  assert.equal(ts.code, 1);
+  assert.equal(ts.envelope.ok, false);
+  assert.equal(ts.envelope.code, 'E_DOWNLOAD_VERIFY');
+  assert.match(ts.envelope.message, /sizeBytes/);
+
+  const envPath = makeFake({ downloadMode: 'badpath' });
+  const tp = await cliSingle(envPath, [
+    '--conversation-id', 'cid_demo', '--message-id', 'msg_demo',
+    '--resource-id', '@res_demo', '--output', 'out/path.bin',
+  ]);
+  assert.equal(tp.code, 1);
+  assert.equal(tp.envelope.ok, false);
+  assert.equal(tp.envelope.code, 'E_DOWNLOAD_VERIFY');
+  assert.match(tp.envelope.message, /localPath/);
+});
+
+test('CLI read resources：全部项鉴权失败 → exit 4 / code E_AUTH（保留 results）', async () => {
+  const env = makeFake({
+    downloadMode: 'auth',
+    mgetPayload: withRefs([refOf('@res_a', 'image')]),
+  });
+  const t = await cliBatch(env, [
+    '--conversation-id', 'cid_demo', '--message-id', 'msg_demo', '--output-dir', 'out',
+  ]);
+  assert.equal(t.code, 4);
+  assert.equal(t.envelope.ok, false);
+  assert.equal(t.envelope.code, 'E_AUTH');
+  assert.equal(t.envelope.failed, 1);
+  assert.equal(t.envelope.authFailed, 1);
+  assert.equal(t.envelope.results.length, 1);
+  assert.equal(t.envelope.results[0].code, 'E_AUTH');
+  assert.equal(t.envelope.results[0].exit, 4);
+  assert.equal(t.calls.length, 2); // mget + download
+  assert.match(t.stderr, /\[dws-hub read\.resources\]/);
+});
+
+test('CLI read resources：部分成功 + 部分鉴权失败保持 exit 1（E_PARTIAL_FAILED + authFailed）', async () => {
+  const refs = [refOf('@res_a', 'image'), refOf('@res_b', 'fileId')];
+  const env = makeFake({ downloadMode: 'ok', mgetPayload: withRefs(refs), authResourceId: '@res_b' });
+  const t = await cliBatch(env, [
+    '--conversation-id', 'cid_demo', '--message-id', 'msg_demo', '--output-dir', 'out',
+  ]);
+  assert.equal(t.code, 1);
+  assert.equal(t.envelope.ok, false);
+  assert.equal(t.envelope.code, 'E_PARTIAL_FAILED');
+  assert.equal(t.envelope.succeeded, 1);
+  assert.equal(t.envelope.failed, 1);
+  assert.equal(t.envelope.authFailed, 1);
+  assert.match(t.envelope.hint, /鉴权/);
+  assert.equal(t.envelope.results[0].ok, true);
+  assert.equal(t.envelope.results[1].code, 'E_AUTH');
+  assert.equal(t.envelope.results[1].exit, 4);
+});
+
+test('downloadResource：超时先 SIGTERM（fake dws 捕获）→ E_INTERNAL exit 5，只 resolve 一次', async () => {
+  const env = makeFake({ downloadMode: 'term' });
+  const started = Date.now();
+  const r = await downloadResource({
+    type: 'mediaId', resourceId: '@res_demo', messageId: 'msg_demo', conversationId: 'cid_demo',
+    output: 'out/a.bin', bin: env.fake, cwd: env.cwd, timeoutMs: 1500,
+  });
+  const elapsed = Date.now() - started;
+  assert.equal(r.ok, false);
+  assert.equal(r.code, 'E_INTERNAL');
+  assert.equal(r.exit, 5);
+  assert.match(r.message, /超时/);
+  assert.equal(existsSync(env.termMark), true);
+  assert.equal(readFileSync(env.termMark, 'utf8'), 'TERM');
+  assert.ok(elapsed >= 1400, `elapsed=${elapsed}`);
+  assert.ok(elapsed < 3800, `elapsed=${elapsed}`);
+});
+
+test('downloadResource：SIGTERM 被忽略约 2s 后 SIGKILL 收口 timeout；CLI 超时注入 → exit 5', async () => {
+  const env = makeFake({ downloadMode: 'ignoreterm' });
+  const started = Date.now();
+  const r = await downloadResource({
+    type: 'mediaId', resourceId: '@res_demo', messageId: 'msg_demo', conversationId: 'cid_demo',
+    output: 'out/a.bin', bin: env.fake, cwd: env.cwd, timeoutMs: 800,
+  });
+  const elapsed = Date.now() - started;
+  assert.equal(r.ok, false);
+  assert.equal(r.code, 'E_INTERNAL');
+  assert.equal(r.exit, 5);
+  assert.match(r.message, /超时/);
+  assert.ok(elapsed >= 2600, `elapsed=${elapsed}`);
+  assert.ok(elapsed < 6000, `elapsed=${elapsed}`);
+
+  // CLI 内部注入 timeoutMs（io.timeoutMs，非 CLI flag）：超时也映射 E_INTERNAL/exit5
+  const envCli = makeFake({ downloadMode: 'term' });
+  const cap = makeIo(envCli);
+  const code = await runReadResource([
+    '--conversation-id', 'cid_demo', '--message-id', 'msg_demo',
+    '--resource-id', '@res_demo', '--output', 'out/a.bin',
+  ], { ...cap.io, timeoutMs: 1500 });
+  const envl = parseEnvelope(cap.stdout());
+  assert.equal(code, 5);
+  assert.equal(envl.ok, false);
+  assert.equal(envl.code, 'E_INTERNAL');
+  assert.match(envl.message, /超时/);
+  assert.equal(existsSync(envCli.termMark), true);
 });
 
 test('RESOURCE_TYPES 常量覆盖四种合法类型', () => {

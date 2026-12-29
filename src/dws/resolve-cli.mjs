@@ -315,7 +315,11 @@ function parseTypes(raw) {
   return { list, str: list.join(',') };
 }
 
-/** 在投影成员里按 name/nick/memberNick/openDingTalkId/userId 规范化精确匹配（大小写不敏感）。 */
+/**
+ * 在投影成员里规范化精确匹配（大小写不敏感）：
+ * name / nick / memberNick / memberGroupNick（群昵称）/ openDingTalkId；
+ * 若成员对象恰有 userId 仍参与匹配（不对外承诺 --query 支持 userId）。
+ */
 function findMemberMatches(list, query) {
   const q = normalizeName(query);
   if (!q) return [];
@@ -323,7 +327,7 @@ function findMemberMatches(list, query) {
   const seen = new Set();
   for (const m of list || []) {
     if (!m) continue;
-    const fields = [m.name, m.nick, m.memberNick, m.openDingTalkId, m.userId]
+    const fields = [m.name, m.nick, m.memberNick, m.memberGroupNick, m.groupNick, m.openDingTalkId, m.userId]
       .filter((v) => v != null && String(v).trim() !== '');
     if (!fields.some((v) => normalizeName(v) === q)) continue;
     const id = m.openDingTalkId || m.userId || null;
@@ -337,7 +341,7 @@ function findMemberMatches(list, query) {
 }
 
 /**
- * `dws-hub read members --group <cid|精确群名> [--types user|bot|user,bot] [--query <姓名|openId|userId>] [--page-limit N] [--json] [--bin dws]`
+ * `dws-hub read members --group <cid|精确群名> [--types user|bot|user,bot] [--query <姓名|群昵称|openDingTalkId>] [--page-limit N] [--json] [--bin dws]`
  *
  * @param {string[]} argv 去掉 `read members` 后的参数数组
  * @param {{stdout?:Function, stderr?:Function, env?:object}} [io]
@@ -348,7 +352,7 @@ export async function runReadMembers(argv, io = {}) {
   const args = Array.isArray(argv) ? argv : [];
   const json = args.includes('--json');
   const command = 'read.members';
-  const usageHint = '用法：dws-hub read members --group <cid|群名> [--types user|bot|user,bot] [--query <姓名|openId|userId>] [--page-limit N] [--json] [--bin dws]';
+  const usageHint = '用法：dws-hub read members --group <cid|群名> [--types user|bot|user,bot] [--query <姓名|群昵称|openDingTalkId>] [--page-limit N] [--json] [--bin dws]';
   try {
     const a = parseFlags(args, {
       valueFlags: ['group', 'types', 'query', 'page-limit', 'bin'],
@@ -372,7 +376,7 @@ export async function runReadMembers(argv, io = {}) {
     }
     const query = a.query === undefined ? null : String(a.query).trim();
     if (a.query !== undefined && !query) {
-      throw new CliParamError('E_BAD_VALUE', '--query 需要一个非空值', '姓名 / openDingTalkId / userId');
+      throw new CliParamError('E_BAD_VALUE', '--query 需要一个非空值', '姓名 / 群昵称 / openDingTalkId');
     }
     const bin = resolveBin(a, cap.env);
 
@@ -443,6 +447,24 @@ export async function runReadMembers(argv, io = {}) {
     if (query != null) {
       const matches = findMemberMatches([...users, ...bots], query);
       if (matches.length === 0) {
+        if (!complete) {
+          const hint = '成员列表不完整（complete=false / hasMore / partial / failures）；请重试或复核';
+          const out = {
+            ...baseOut,
+            ok: false,
+            query,
+            matches: [],
+            matchCount: 0,
+            found: false,
+            code: 'E_MEMBER_LOOKUP_INCOMPLETE',
+            message: `成员列表不完整，无法确认「${query}」不在群成员中（不能断定不存在）`,
+            hints: [hint, '可去掉 --query 查看已返回成员'],
+            hint,
+          };
+          emitFailure(cap, out, json);
+          return 1;
+        }
+        const hint = '核对姓名/群昵称/openDingTalkId；可先去掉 --query 查看全部成员';
         const out = {
           ...baseOut,
           ok: false,
@@ -452,13 +474,14 @@ export async function runReadMembers(argv, io = {}) {
           found: false,
           code: 'E_MEMBER_NOT_FOUND',
           message: `群内未找到匹配「${query}」的成员`,
-          hints: ['核对姓名/花名/openDingTalkId/userId；成员列表不完整时先重试', '可去掉 --query 查看全部成员'],
-          hint: '核对姓名/花名/openDingTalkId/userId；成员列表不完整时先重试',
+          hints: [hint],
+          hint,
         };
         emitFailure(cap, out, json);
         return 1;
       }
       if (matches.length > 1) {
+        const hint = '改用完整姓名、群昵称或 openDingTalkId 精确指定';
         const out = {
           ...baseOut,
           ok: false,
@@ -468,8 +491,8 @@ export async function runReadMembers(argv, io = {}) {
           found: false,
           code: 'E_MEMBER_AMBIGUOUS',
           message: `--query「${query}」命中 ${matches.length} 个成员（未自动选择）`,
-          hints: ['改用完整姓名、openDingTalkId 或 userId 精确指定', '候选见 matches'],
-          hint: '改用完整姓名、openDingTalkId 或 userId 精确指定',
+          hints: [hint, '候选见 matches'],
+          hint,
         };
         emitFailure(cap, out, json);
         return 1;

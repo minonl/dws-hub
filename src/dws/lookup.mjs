@@ -77,13 +77,31 @@ function unwrapHub(r, what) {
 /** 是否像单个用户详情对象。 */
 function looksLikeUser(o) {
   if (!o || typeof o !== 'object' || Array.isArray(o)) return false;
-  return ['orgUserId', 'userId', 'openDingTalkId', 'openDingtalkId', 'orgUserName', 'name', 'nick', 'flowerName']
+  return ['orgUserId', 'userId', 'openDingTalkId', 'openDingtalkId', 'orgUserName', 'name', 'nick', 'flowerName', 'orgEmployeeModel']
     .some((k) => k in o);
 }
 
 /**
+ * 解包真实 `contact user get` 详情形状：
+ *   result[i] = { isAdmin, orgEmployeeModel: { orgUserId, orgUserName, orgTitle,
+ *     orgMasterDisplayName, jobNumber, depts:[{deptId,deptName}], labels, positions, ... } }
+ * 把 orgEmployeeModel 展平并与外层 isAdmin 合并；已是扁平形状则原样返回。
+ */
+export function normalizeUserDetail(item) {
+  if (!item || typeof item !== 'object' || Array.isArray(item)) return item;
+  const model = item.orgEmployeeModel;
+  if (!model || typeof model !== 'object' || Array.isArray(model)) return item;
+  const merged = { ...item, ...model };
+  if (item.isAdmin !== undefined) merged.isAdmin = item.isAdmin;
+  else if (model.isAdmin !== undefined) merged.isAdmin = model.isAdmin;
+  else merged.isAdmin = null;
+  delete merged.orgEmployeeModel;
+  return merged;
+}
+
+/**
  * 容错抽取用户详情数组：兼容 result 为数组 / 映射（id→user）/ 单对象 /
- * `{users|items|list|records:[...]}`，以及顶层 `data.*` 包裹。
+ * `{users|items|list|records:[...]}`，以及顶层 `data.*` 包裹；每项解包 orgEmployeeModel。
  */
 function extractUserList(payload) {
   const roots = [
@@ -96,14 +114,18 @@ function extractUserList(payload) {
   ];
   for (const root of roots) {
     if (root == null) continue;
-    if (Array.isArray(root)) return root.filter((x) => x && typeof x === 'object' && !Array.isArray(x));
+    if (Array.isArray(root)) {
+      return root.filter((x) => x && typeof x === 'object' && !Array.isArray(x)).map(normalizeUserDetail);
+    }
     if (typeof root === 'object') {
       for (const k of ['users', 'items', 'list', 'records']) {
-        if (Array.isArray(root[k])) return root[k].filter((x) => x && typeof x === 'object' && !Array.isArray(x));
+        if (Array.isArray(root[k])) {
+          return root[k].filter((x) => x && typeof x === 'object' && !Array.isArray(x)).map(normalizeUserDetail);
+        }
       }
-      if (looksLikeUser(root)) return [root];
+      if (looksLikeUser(root)) return [normalizeUserDetail(root)];
       const vals = Object.values(root).filter((v) => v && typeof v === 'object' && !Array.isArray(v));
-      if (vals.length > 0) return vals;
+      if (vals.length > 0) return vals.map(normalizeUserDetail);
     }
   }
   return [];

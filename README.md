@@ -21,8 +21,14 @@
 Requires **Bun ≥ 1.1** (`bun:sqlite`) and the **`dws`** CLI on `PATH`, logged in with your own identity.
 Tested on macOS (launchd) and Linux (systemd `--user`, dws v1.0.x).
 
-> **Status: 0.1.0 — not published to npm yet.** The CLI surface is ported; publication is gated on an
-> independent acceptance run. Until then, run from source:
+Install from npm:
+
+```bash
+bun add -g dws-hub
+dws-hub --help
+```
+
+Or run from source:
 
 ```bash
 git clone https://github.com/minonl/dws-hub.git
@@ -30,13 +36,6 @@ cd dws-hub
 bun bin/dws-hub.mjs --help
 # optional: put it on PATH
 bun link
-```
-
-After publication the two commands below will work:
-
-```bash
-bun add -g dws-hub
-bunx dws-hub --help
 ```
 
 ## Quick start
