@@ -676,6 +676,10 @@ async function runRead(rest) {
     const { runReadResources } = await import('./dws/resource-cli.mjs');
     return await runReadResources(rest.slice(1));
   }
+  if (rest[0] === 'members') {
+    const { runReadMembers } = await import('./dws/resolve-cli.mjs');
+    return await runReadMembers(rest.slice(1));
+  }
   const a = parseArgs(rest);
   const bin = typeof a.bin === 'string' ? a.bin : undefined;
   const str = (v) => (typeof v === 'string' ? v : undefined);
@@ -1212,6 +1216,12 @@ function usage() {
   dws-hub read atme  [--days N] [--group <群名|openConversationId>] [--senders a,b] [--chat-id <cid>]
   dws-hub read chat  --conversation-id <cid> [--limit N] [--start <时间>] [--end <时间>] [--order asc|desc] [--page-all]
   dws-hub read search --query <关键词> [--group <群名>] [--conversation-id <cid>] [--days N] [--all-time] [--limit N] [--at-me]
+  dws-hub read members --group <cid|精确群名> [--types user|bot] [--query <姓名|openId|userId>] [--page-limit N] [--json]
+  dws-hub read resource --conversation-id <cid> --message-id <msgId> [--resource-id <id>] [--type auto|mediaId|fileId|image|file] --output <相对文件路径> [--overwrite] [--dry-run] [--json]
+  dws-hub read resources --conversation-id <cid> --message-id <msgId> --output-dir <相对目录> [--list] [--overwrite] [--dry-run] [--json]
+  dws-hub resolve group --query <群名关键词|openConversationId> [--json]    # 只读解析；精确唯一才 resolved，多命中列候选绝不猜
+  dws-hub resolve user --query <姓名|工号> [--query …] [--group <cid|精确群名>] [--json]
+      （--query 可重复/逗号分隔，单批 ≤20；--group 时校验成员是否在群）
   dws-hub send dm    --to <id> [--to-kind user|open] --text <正文> [--uuid k] [--json] [--dry-run]
   dws-hub send group --group <cid> --text <正文> [--at <openId>…] [--allow-many-at] [--title 标题] [--uuid k] [--json] [--dry-run]
       （单条 @ >3 人：默认拒绝 E_MENTION_BUDGET；4~10 需 --allow-many-at；>10 永久禁止）
@@ -1224,7 +1234,7 @@ function usage() {
   dws-hub ding send --to <openDingTalkId> --content <正文> [--type app|sms|call] [--allow-cost] [--uuid k] [--json] [--dry-run]
   dws-hub ding send --to-list <openId,…> --content <正文> [--send] [--max N] [--type …] [--json]
       （批量默认只预览；--send 才真发；逐人独立幂等键 + ding-log）
-  dws-hub contact search --query <姓名或工号> [--json]    # 查 openDingTalkId（一次一人，不枚举群成员）
+  dws-hub contact search --query <姓名或工号> [--json]    # 查 openDingTalkId（一次一人；群成员校验用 read members / resolve user --group）
   dws-hub todo list [--limit N] [--json]          # 我的待办（账号级，多端同步）
   dws-hub todo add --text "<标题>" [--due ISO]    # 去重创建（标题已存在则跳过）
   （退出码：0 成功/幂等命中/dry-run · 1 业务未达成（读回断言失败/长连接不健康）· 2 参数 · 3 dws 失败 · 4 鉴权缺配 · 5 未预期）
@@ -1278,6 +1288,10 @@ async function main() {
   // send / emoji / ding 走专用通路：不建 hub 库（dry-run 必须零副作用）、退出码独立
   if (argv[0] === 'send' || argv[0] === 'emoji') return await runSendEmoji(argv[0], argv.slice(1));
   if (argv[0] === 'read') return await runRead(argv.slice(1));
+  if (argv[0] === 'resolve') {
+    const { runResolve } = await import('./dws/resolve-cli.mjs');
+    return await runResolve(argv.slice(1));
+  }
   if (argv[0] === 'ding') return await runDing(argv.slice(1));
   if (argv[0] === 'contact') return await runContact(argv.slice(1));
   if (argv[0] === 'todo') return await runTodo(argv.slice(1));
