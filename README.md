@@ -55,10 +55,10 @@ bun bin/dws-hub.mjs read atme --days 1  # messages that mention me
 | Group | Commands |
 |---|---|
 | Guide | `guide` · `guide ding` · `guide at` · `guide send` · `guide notify` (channel semantics; no side effects) · `guide style` (message-writing cases; merges your personal style file) |
-| Read | `read auth` · `read atme` · `read chat` · `read search` · `read members` · `read resource` · `read resources` |
+| Read | `read auth` · `read atme` · `read chat` · `read search` · `read message` · `read members` · `read resource` · `read resources` |
 | Resolve | `resolve group` · `resolve user` (read-only; ambiguity returns candidates, never guesses) |
-| Send | `send dm` · `send group` · `send reply` (extra @ via `--at`) · `send chat` |
-| Correct | `edit` · `emoji add/remove` · `ding send` |
+| Send | `send dm` · `send group` · `send reply` (extra @ via `--at`) · `send chat` · `send status` |
+| Correct | `edit` · `recall` (preview by default; `--yes` executes) · `forward` · `emoji add/remove` · `ding send` |
 | Notify | `notify --consumer --title [--text] [--strength info\|strong\|critical] [--needs-decision]` — `info` = self-message; `strong` = DING → todo → calendar → self-message; `critical` = phone DING → …; dry-run by default (`--send` or `DWS_HUB_ENABLE=1` to really send) |
 | Listen / dispatch | `listen` · `consumers list/add/rm` · `follow add/rm/list/sync/status/scopes` · `pull` · `tick` · `probe` · `stream-status` · `health` · `ding-log` |
 | Topics | `topic add/link/list/show/feed/reply/recall/status/auto/watch` |
@@ -91,9 +91,13 @@ Core configuration and design notes: [docs/design.md](docs/design.md) (the most 
 
 - `notify` is **dry-run by default**; `DWS_HUB_ENABLE=1` (or `--send`) really sends.
   Dry-run still writes one delivery-ledger row and, with `--needs-decision`, creates an anchor; it prints a JSON receipt.
-- `send` / `emoji` / `ding` / `edit` **send for real by default**; pass `--dry-run` to preview.
+- `send` / `emoji` / `ding` / `edit` / `forward` **send for real by default**; pass `--dry-run` to preview.
   The **module API matches the CLI**: `addEmoji` / `removeEmoji` no longer consult `DWS_HUB_ENABLE`
   (that switch belongs to `notify` only), so a service that imports them cannot silently dry-run.
+- `recall` is **preview by default** (it reads the target message and prints a preview without
+  recalling); add `--yes` to actually recall; `--dry-run` wins if both are passed. Prefer `edit`
+  for content mistakes. Read-only commands (`read message`, `read resource(s)`, `resolve`, `send status`)
+  take no `--dry-run`.
 - `emoji` (and any conversation-scoped command) accepts either an `openConversationId` (`cid…`) or a
   **1:1 peer `openDingTalkId`** — the latter is resolved via `chat +conversation-info` before sending.
   Passing a peer id straight to `dws` yields the opaque business error 「会话标识解析结果为空」.

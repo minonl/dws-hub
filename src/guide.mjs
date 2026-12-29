@@ -100,6 +100,10 @@ const SEND = `dws-hub guide send —— 发送通道与 AI 角标
   - 单聊：dws-hub send dm --to <id> --to-kind user|open
   - 引用回复：dws-hub send reply（接口自动 @ 被回复人；要额外 @ 别人加 --at <openId>…，正文禁写 @姓名 / <@id>）
   - 资源下载：dws-hub read resource / read resources（图片/视频/文件；相对路径，默认不覆盖）
+  - 按 id 读消息：dws-hub read message --message-id <msgId> [--with-reactions] [--with-threads]（只读）
+  - 撤回消息：dws-hub recall --message-id <msgId> [--conversation-id <cid>]（默认预览；加 --yes 才真撤回；内容写错优先 edit）
+  - 转发消息：dws-hub forward --message-id <msgId> --from-conversation-id <srcCid> --to-conversation-id <destCid>（默认真转发；--dry-run 零调用预览）
+  - 查发送回执：dws-hub send status --open-task-id <id>（只读，状态以 dws 返回为准）
   - 强提醒：dws-hub ding send（见 dws-hub guide ding）
 
 AI 角标：

@@ -17,7 +17,7 @@ in your output.
 ## 0. Setup
 
 ```bash
-bun add -g dws-hub      # requires >=0.6.0 for resolve / read resource(s) / reply --at
+bun add -g dws-hub      # requires >=0.6.0 for resolve / read resource(s) / read message / recall / forward / send status / reply --at
 dws-hub --help
 
 # or run from source:
@@ -41,6 +41,8 @@ Then: `dws-hub doctor`（bun / dws / auth / data root / inbox / service）.
 dws-hub read atme  --days 7 [--group "<name|cid>"] [--senders id1,id2]
 dws-hub read chat  --conversation-id "<cid>" [--limit 20] [--start "2026-01-01 00:00:00"]
 dws-hub read search --query "keyword" [--group "<name|cid>"] [--days 7] [--at-me]
+dws-hub read message --message-id "<msgId>" [--message-id "…"] [--with-reactions] [--with-threads]
+  # 1–50 ids; default skips reactions/threads (pass flags to include); check complete/messagesComplete
 
 # group / member / user lookups (read-only, never guess on ambiguity)
 dws-hub resolve group --query "<group name|cid>"          # exact unique → resolved; multiple → candidates
@@ -54,7 +56,10 @@ dws-hub read resources --conversation-id "<cid>" --message-id "<msgId>" --output
 ```
 
 Output is JSON: `{ ok, command, count, messages, … }`. **Check `count` and `complete/stopReason`
-before concluding "nothing there"** — incomplete ≠ empty. `resolve group` / `resolve user` are
+before concluding "nothing there"** — incomplete ≠ empty. `read message` returns the raw message
+fields (including `resourceRefs`/`quotedMessage`); use `read resource`/`read resources` to download
+attachments. A partial mget result sets `partial:true`; an incomplete read fails with
+`E_READ_INCOMPLETE` (exit 1), not `not_found`. `resolve group` / `resolve user` are
 **never-guess**: a non-unique, non-exact or incomplete lookup returns candidates / unknown + exit 1
 (never `resolved` without a complete exact-unique match); pass the exact name or cid after the user
 confirms. `read resource(s)` defaults to real download (pass `--dry-run` to
@@ -124,13 +129,19 @@ dws-hub send reply --ref-msg-id "<msgId>" --conversation-id "<cid>" --text "…"
 # single chat
 dws-hub send dm --to "<id>" --text "…" [--to-kind open]
 dws-hub send chat --chat-id "<cid>" --text "…" [--at "<openId>"] [--dry-run]
+# delivery status query (read-only; openTaskId is returned by send receipts in data/raw)
+dws-hub send status --open-task-id "<openTaskId>" [--json]
 ```
 
 ## 3. Correct
 
 ```bash
-# wrong message → edit in place (never delete-and-repost); verifies the read-back has no literal <@…>
+# wrong message → edit in place (preferred; keeps the reply chain; verifies no literal <@…>)
 dws-hub edit --conversation-id "<cid>" --message-id "<msgId>" --text "new body" [--dry-run]
+# must actually retract a message: preview by default, --yes executes (never recall+repost a typo fix)
+dws-hub recall --message-id "<msgId>" [--conversation-id "<cid>"] [--yes] [--dry-run]
+# forward an original message to another conversation (real by default; --dry-run spawns nothing)
+dws-hub forward --message-id "<msgId>" --from-conversation-id "<srcCid>" --to-conversation-id "<destCid>" [--uuid k] [--no-verify] [--dry-run]
 dws-hub emoji add --conversation-id "<cid>" --msg-id "<msgId>" --emoji "🎉" [--dry-run]
 dws-hub ding send --to "<openId>" --content "…" --type app [--dry-run]
 dws-hub ding send --to "<openId>" --content "…" --type sms --allow-cost    # sms/call = channel, recipient is still an openDingTalkId; --allow-cost only for sms|call
@@ -186,6 +197,10 @@ dws-hub anchors rescan [--minutes 120]
 3. **Verify only your own `messageId`** — literals in older messages are historical; do not delete a successful send.
 4. **Idempotency** — pass `--uuid` when retrying; `idempotentHit: true` means it already happened; never retry blindly.
 5. **Explicit fallback** — if `dws-hub` lacks a capability, use `dws` and print `fallback: dws — <reason>` on the first line.
+6. **Recall is preview-first; forward is real-first** — `recall` without `--yes` only previews (exit 0,
+   `dryRun:true, executed:false`); it preflights the message and refuses conversation mismatches.
+   `forward` sends immediately unless `--dry-run`, validates both conversation ids, and verifies the
+   new message lands in the destination conversation. Use `edit` for content errors, never recall+repost.
 
 ## 6. Troubleshooting
 

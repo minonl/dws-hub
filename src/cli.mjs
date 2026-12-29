@@ -680,6 +680,10 @@ async function runRead(rest) {
     const { runReadMembers } = await import('./dws/resolve-cli.mjs');
     return await runReadMembers(rest.slice(1));
   }
+  if (rest[0] === 'message' || rest[0] === 'messages') {
+    const { runReadMessage } = await import('./dws/message-cli.mjs');
+    return await runReadMessage(rest.slice(1));
+  }
   const a = parseArgs(rest);
   const bin = typeof a.bin === 'string' ? a.bin : undefined;
   const str = (v) => (typeof v === 'string' ? v : undefined);
@@ -775,6 +779,11 @@ async function runRead(rest) {
 
 async function runSendEmoji(ns, rest) {
   const json = rest.includes('--json');
+  // send status 是只读查询，走独立模块（不参与 send 的发送/预算/dry-run 语义，零 DB）
+  if (ns === 'send' && rest[0] === 'status') {
+    const { runSendStatus } = await import('./dws/message-cli.mjs');
+    return await runSendStatus(rest.slice(1));
+  }
   try {
     const a = parseSubArgs(rest);
     if (a.bin === true) throw new CliError('E_BAD_VALUE', '--bin 需要一个可执行文件路径');
@@ -1216,6 +1225,8 @@ function usage() {
   dws-hub read atme  [--days N] [--group <群名|openConversationId>] [--senders a,b] [--chat-id <cid>]
   dws-hub read chat  --conversation-id <cid> [--limit N] [--start <时间>] [--end <时间>] [--order asc|desc] [--page-all]
   dws-hub read search --query <关键词> [--group <群名>] [--conversation-id <cid>] [--days N] [--all-time] [--limit N] [--at-me]
+  dws-hub read message --message-id <msgId> [--message-id …] [--msg-id …] [--with-reactions] [--with-threads] [--json]
+      （1~50 条；默认不补查 reactions/threads；只读；完整性不完整 E_READ_INCOMPLETE）
   dws-hub read members --group <cid|精确群名> [--types user|bot] [--query <姓名|群昵称|openDingTalkId>] [--page-limit N] [--json]
   dws-hub read resource --conversation-id <cid> --message-id <msgId> [--resource-id <id>] [--type auto|mediaId|fileId|image|file] --output <相对文件路径> [--overwrite] [--dry-run] [--json]
   dws-hub read resources --conversation-id <cid> --message-id <msgId> --output-dir <相对目录> [--list] [--overwrite] [--dry-run] [--json]
@@ -1228,9 +1239,14 @@ function usage() {
   dws-hub send reply --ref-msg-id <msgId> --text <正文> (--conversation-id <cid> | --direct [--to <openId>]) [--at <openId>…] [--allow-many-at] [--as user|bot] [--uuid k] [--json] [--dry-run]
       （--at 为额外 @，接口自动补齐占位符（正文不要写 <@id>）；--direct / --as bot 不支持 --at）
   dws-hub send chat  --chat-id <cid> --text <正文> [--at <openId>…] [--uuid k] [--json] [--dry-run]
+  dws-hub send status --open-task-id <openTaskId> [--json]    # 只读查发送回执；不造投递成功布尔
   dws-hub emoji add|remove --conversation-id <cid> --msg-id <msgId> [--emoji 撒花] [--json] [--dry-run]
   dws-hub edit --conversation-id <cid> --message-id <msgId> --text <新正文> [--title 标题] [--no-verify] [--dry-run]
       （消息发错→编辑原消息纠正，不撤回重发；默认读回断言无 <@ 字面量）
+  dws-hub recall --message-id <msgId> [--conversation-id <cid>] [--yes] [--dry-run] [--json]
+      （默认只预览并预检消息；加 --yes 才真撤回；--dry-run 优先；内容写错优先 edit）
+  dws-hub forward --message-id <msgId> --from-conversation-id <srcCid> --to-conversation-id <destCid> [--uuid k] [--no-verify] [--dry-run] [--json]
+      （默认真转发；--dry-run 零调用预览；校验 cid 形态与目标会话；默认幂等键）
   dws-hub ding send --to <openDingTalkId> --content <正文> [--type app|sms|call] [--allow-cost] [--uuid k] [--json] [--dry-run]
   dws-hub ding send --to-list <openId,…> --content <正文> [--send] [--max N] [--type …] [--json]
       （批量默认只预览；--send 才真发；逐人独立幂等键 + ding-log）
@@ -1241,7 +1257,9 @@ function usage() {
 
 环境：
   DWS_HUB_ENABLE=1     notify（通知阶梯）真发；缺省不调用 dws（dry-run），但仍会落台账/锚点并输出 JSON 回执
-                        ⚠️ send / emoji / ding / edit 不在该开关下：默认**真发**，只认显式 --dry-run
+                        ⚠️ send / emoji / ding / edit / forward 不在该开关下：默认**真发**，只认显式 --dry-run
+                        ⚠️ recall 默认只预览（不执行）；加 --yes 才真撤回；--dry-run 与 --yes 同时给时 dry-run 优先
+                        ℹ️ read （含 read message/resource(s)/members）/ resolve / send status 只读，不接受 --dry-run
   DWS_HUB_HOME=<dir>   数据根（默认 ~/.dws-hub）
   DWS_HUB_DB=<path>    覆盖库路径（默认 $DWS_HUB_HOME/db/dws-hub.db）
   DWS_HUB_INBOX_CMD    投递命令模板（默认关闭；模板可用 $DWS_HUB_INBOX_* 变量）
@@ -1297,6 +1315,15 @@ async function main() {
   if (argv[0] === 'todo') return await runTodo(argv.slice(1));
   // 消息纠正（编辑原消息）：不建 hub 库（dry-run 零副作用）
   if (argv[0] === 'edit') return await runEdit(argv.slice(1));
+  // P1 消息动作：recall（默认预览 / --yes 才执行）与 forward（默认真转发 / --dry-run 零调用）—— 零 DB
+  if (argv[0] === 'recall') {
+    const { runRecall } = await import('./dws/message-cli.mjs');
+    return await runRecall(argv.slice(1));
+  }
+  if (argv[0] === 'forward') {
+    const { runForward } = await import('./dws/message-cli.mjs');
+    return await runForward(argv.slice(1));
+  }
   // 服务与自检
   if (argv[0] === 'service') {
     const sub = argv[1] || 'status';
