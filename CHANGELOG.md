@@ -4,7 +4,7 @@ All notable changes to this project are documented here.
 
 ## [0.6.0] — 2026-12-29
 
-**P0 能力补全：资源下载 + 群/人/成员解析 + 引用回复额外 @。**
+**P0 + P1 能力补全：资源下载 + 群/人/成员解析 + 引用回复额外 @ + 消息按 id 读/撤回/转发/发送状态。**（0.6.0 尚未单独发布，P0 与 P1 合并在同一未发布 release 发齐。）
 
 ### Added
 
@@ -21,7 +21,20 @@ All notable changes to this project are documented here.
   - 接口自动 @ 被回复人；额外 `--at` 透传 `--at-open-dingtalk-ids`（dws 自动补齐占位符，正文不要写 `<@id>`）；
   - 复用 @ 人数预算（只计显式 `--at`：≤3 正常、4–10 需 `--allow-many-at`、>10 仍禁止）；`--direct` / `--as bot` 与 `--at` 冲突拒绝（exit 2）；
   - 真发后按本次 `messageId` 读回校验（`chat message list-by-ids`）：含字面量 `<@…>` → `E_LITERAL_MENTION` exit 1 并保留 `messageId` 供 `edit` 纠正；幂等命中跳过验证；未定位不谎称已验证。
-- 新增 `src/dws/resource*.mjs`、`src/dws/resolve*.mjs` 与对应单测（fake dws，合成 ID）。
+- **`read message`**（按 id 读消息，只读）：
+  - `--message-id` 可重复/逗号（别 `--msg-id`），1–50 条上限（超限 exit 2 不静默截断）；默认跳过 reactions/threads（`--with-reactions` / `--with-threads` 显式补查）；输出保留原始消息字段（resourceRefs/quotedMessage 等）与完整性字段；
+  - 不完整读返回 `E_READ_INCOMPLETE`（exit 1，绝不伪装不存在）；0 命中 `E_MESSAGE_NOT_FOUND`（exit 1）；部分命中 `partial:true` 但 exit 0；不建 DB。
+- **`recall`**（撤回消息，默认预览 + `--yes` 才执行）：
+  - 无 `--yes` 只做只读预检并输出 preview（messageId/sender/text 截断/createTime）与真实执行 argv，`dryRun:true, executed:false`，exit 0；`--dry-run` 与 `--yes` 同时给以 dry-run 优先且零 recall 调用；
+  - 预检强制核对目标消息（可省略 `--conversation-id` 由消息解析；显式 cid 形态校验；cid 与消息不符 `E_CONVERSATION_MISMATCH`）；预检未找到/incomplete 不撤回；
+  - 真执行透传 `--yes`；成功后按 `verifyMessagePresence` 读回（absent 才 verified；present/unknown exit 0 + 警告，不谎称已验证、不触发重复撤回）；提示 edit 优先、只用于确需收回的消息。
+- **`forward`**（转发消息到另一会话，默认真转发）：
+  - `--message-id` + `--from-conversation-id` + `--to-conversation-id`（接受 `--msg-id/--src-conversation-id/--dest-conversation-id` 别名；必须 `cid…` 形态，不解析群名/人名）；
+  - `--dry-run` 完全零 spawn；默认自动幂等键 `dws-hub-forward-<ts>`（支持 `--uuid`）；幂等命中不读回；
+  - 成功后校验响应/读回的会话是否为目标会话（不符 `E_FORWARD_DEST_MISMATCH` exit 1）；无 messageId 或读回未定位显式 `verified:false` 不谎称已验证；不把源正文抄进输出（避免二次泄漏）。
+- **`send status --open-task-id <id>`**（发送回执查询，只读）：
+  - 透传 `+messages-query-send-status` 并投影 `messageRef/messageId/conversationId/sendStatus/result/nextActions`（不造 delivered/success 布尔，状态值以 dws 原样为准）；查询成功即使投递状态失败也 exit 0；不接受 `--dry-run`/`--yes`。
+- 新增 `src/dws/resource*.mjs`、`src/dws/resolve*.mjs`、`src/dws/message*.mjs` 与对应单测（fake dws，合成 ID）。
 
 ### Changed
 

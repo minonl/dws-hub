@@ -68,8 +68,10 @@ Single SQLite database (`<data root>/db/dws-hub.db`, WAL) with two families:
 ## 5. Safety defaults
 
 - **`notify` is dry-run by default** (`DWS_HUB_ENABLE=1` or `--send` to really send).
-  `send` / `emoji` / `ding` / `edit` send for real unless `--dry-run` is passed — one predictable rule
-  per command, documented in `--help`.
+  `send` / `emoji` / `ding` / `edit` / `forward` send for real unless `--dry-run` is passed;
+  `recall` is preview-by-default and executes only with `--yes` (`--dry-run` wins if both are given);
+  read-only commands (`read message`, `resolve`, `send status`) take no `--dry-run`; `read resource(s)`
+  downloads locally and accepts `--dry-run` to preview. All documented in `--help`.
 - **Bounded listening**: each long-connection window is bounded (`--stream-sec`, default 1500s).
   The *process* exits only with `--max-ticks`, or when supervised by `dws-hub service`.
 - **No credentials**: authentication belongs to `dws`; this package never stores tokens.
@@ -94,6 +96,21 @@ Single SQLite database (`<data root>/db/dws-hub.db`, WAL) with two families:
   `--allow-many-at`, >10 rejected); `--direct` / `--as bot` refuse `--at`. After a real send the
   message is read back by `messageId` (`chat message list-by-ids`); a literal `<@…>` fails with
   `E_LITERAL_MENTION` (exit 1) and keeps the `messageId` for `edit` correction.
+- **Read message by id (`read message`)** — read-only `chat +messages-mget` for 1–50 ids (no
+  reactions/threads unless `--with-reactions` / `--with-threads`), raw message fields preserved;
+  incomplete results fail with `E_READ_INCOMPLETE` (exit 1), partial hits surface `partial:true`.
+- **Recall (`recall`)** — preview by default (read-only preflight `mget` of the target message, shows
+  preview, refuses conversation mismatch, prints `argv` without spawning recall); only `--yes` actually
+  calls `+messages-recall`. After a real recall, a read-back `verifyMessagePresence` marks `absent`
+  as verified; `present`/`unknown` are exit 0 with an explicit warning (never triggers blind retries).
+  `edit` remains the preferred fix for content mistakes.
+- **Forward (`forward`)** — real by default, `--dry-run` spawns nothing; requires explicit
+  `--message-id`, `--from-conversation-id`, `--to-conversation-id` (conversation ids only, validated
+  as `cid…`), per-call idempotency uuid, idempotent-hit handling, and destination-mismatch checks on
+  both the response and read-back.
+- **Send status (`send status --open-task-id`)** — read-only `+messages-query-send-status`, projects
+  `messageRef`/`messageId`/`conversationId`/`sendStatus`/`nextActions` without inventing booleans;
+  query success exits 0 even when the reported delivery status is a failure value.
 
 ## 6. Configuration
 

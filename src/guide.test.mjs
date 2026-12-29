@@ -33,6 +33,15 @@ test('0.6.0：at/send 指引覆盖 reply --at、resolve/read members、资源下
   assert.match(send, /read resource/);
 });
 
+test('0.6.0 P1：send 专题覆盖 read message / recall / forward / send status 口径', () => {
+  const send = renderGuide('send');
+  assert.match(send, /read message/);
+  assert.match(send, /recall --message-id/);
+  assert.match(send, /--yes 才真撤回/);
+  assert.match(send, /forward --message-id/);
+  assert.match(send, /send status --open-task-id/);
+});
+
 test('未知主题抛 E_UNKNOWN_GUIDE_TOPIC', () => {
   assert.throws(() => renderGuide('nope'), (e) => e.code === 'E_UNKNOWN_GUIDE_TOPIC');
 });
