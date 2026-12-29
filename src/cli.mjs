@@ -353,15 +353,27 @@ function planChat(a, bin) {
 
 function planReply(a, bin) {
   assertAbsent(a, ['group', 'chat-id', 'title'], 'send reply');
-  assertAbsent(a, ['at', 'allow-many-at'], 'send reply（接口自动 @ 被回复人）');
   // `--direct` 的 `--to` 固定按 openDingTalkId 透传（sendReply → --open-dingtalk-id）⇒ `--to-kind` 无意义
   assertAbsent(a, ['to-kind'], 'send reply（--direct 的 --to 固定按 openDingTalkId）');
   const refId = needStr(a, 'ref-msg-id', '--ref-msg-id');
   const text = needStr(a, 'text', '--text');
   const direct = a.direct === true;
   const as = enumArg(a, 'as', ['user', 'bot'], 'user');
+  const ats = expandAt(a.at);
+  if (direct && ats.length) {
+    throw new CliError('E_CONFLICT', '--direct 单聊引用回复不支持 --at（单聊没有「群成员 @」；回复已自动 @ 对方）', {
+      exit: 2, hint: '去掉 --at，或改用群聊 --conversation-id',
+    });
+  }
+  if (as === 'bot' && ats.length) {
+    throw new CliError('E_CONFLICT', '--as bot 引用回复不支持 --at（dws bot 群引用需要 robot-code，本 CLI 未暴露）', {
+      exit: 2, hint: '去掉 --at，或改用 --as user',
+    });
+  }
   if (HAS_MENTION.test(text)) {
-    throw new CliError('E_MENTION_FORBIDDEN', '引用回复正文禁止 <@…> 占位符（接口会自动 @ 被回复人，写了会显示字面量）', { hint: '去掉 <@id>，回复接口自己会 @' });
+    throw new CliError('E_MENTION_FORBIDDEN', '引用回复正文禁止 <@…> 占位符（接口会自动补齐，写了会显示字面量）', {
+      hint: '正文不要写 <@id>；要额外 @ 别人用 --at，接口会自动补齐占位符',
+    });
   }
   let conv = null;
   let openId = null;
@@ -371,11 +383,14 @@ function planReply(a, bin) {
     if ('to' in a) throw new CliError('E_CONFLICT', 'send reply 非 --direct 时不要传 --to（会话由 --conversation-id 指定）');
     conv = needStr(a, 'conversation-id', '--conversation-id');
   }
+  // 预算口径：只计**显式 --at**（自动 @ 被回复人不计数）≤3 正常 / 4~10 需 --allow-many-at / >10 永久拒绝
+  const manyAt = assertMentionBudget(a, ats, 'send reply');
   const uuid = uuidArg(a, 'reply');
   return {
-    command: 'send.reply', conversationId: conv, uuid,
+    command: 'send.reply', conversationId: conv, uuid, ats, manyAt,
     messageIdOf: (r) => extractMessageId(r),
-    invoke: ({ dryRun }) => sendReply(conv, refId, text, { bin, direct, openDingTalkId: openId, uuid, as, dryRun }),
+    verifyAfterSend: true,
+    invoke: ({ dryRun }) => sendReply(conv, refId, text, { bin, direct, openDingTalkId: openId, uuid, as, dryRun, ats }),
   };
 }
 
@@ -652,6 +667,19 @@ async function runEdit(rest) {
  * 退出码：0 = 成功；2 = 用法；3 = dws 失败；4 = 鉴权/身份不可用。
  */
 async function runRead(rest) {
+  // 资源下载子命令走独立模块（自包含参数解析/信封，避免把二进制/路径逻辑塞进 cli.mjs）
+  if (rest[0] === 'resource') {
+    const { runReadResource } = await import('./dws/resource-cli.mjs');
+    return await runReadResource(rest.slice(1));
+  }
+  if (rest[0] === 'resources') {
+    const { runReadResources } = await import('./dws/resource-cli.mjs');
+    return await runReadResources(rest.slice(1));
+  }
+  if (rest[0] === 'members') {
+    const { runReadMembers } = await import('./dws/resolve-cli.mjs');
+    return await runReadMembers(rest.slice(1));
+  }
   const a = parseArgs(rest);
   const bin = typeof a.bin === 'string' ? a.bin : undefined;
   const str = (v) => (typeof v === 'string' ? v : undefined);
@@ -776,10 +804,11 @@ async function runSendEmoji(ns, rest) {
     //    未设该变量的宿主（后台服务 / cron）会把**所有发送变成 dry-run 假成功**。
     const dryRun = a['dry-run'] === true;
     const r = await plan.invoke({ dryRun });
-    return settleSend({
+    return await settleSend({
       plan, r, bin, json, dryRun,
       base: {
         conversationId: plan.conversationId,
+        ...(Array.isArray(plan.ats) ? { ats: plan.ats } : {}),
         ...(plan.manyAt ? { manyAtOverride: plan.manyAt } : {}),
       },
     });
@@ -793,8 +822,16 @@ async function runSendEmoji(ns, rest) {
  *   dry-run → 0（`raw:{dry_run,bin,argv}`，未 spawn）
  *   幂等命中 → 0（`idempotentHit:true`、`messageId:null`）
  *   成功 → 0；失败 → 3 / 4 / 5（`classifyDwsFailure`），失败信封 `detail:{exit,dwsCode}`
+ *
+ * 带 `plan.verifyAfterSend` 的 plan（当前仅 `send reply`）在真发成功后按本次 `messageId`
+ * 读回（`chat message list-by-ids`），断言无字面量 `<@` 占位符：
+ *   · 幂等命中 → `verify:{skipped:'idempotent'}`，exit 0；
+ *   · 读到且含字面量 → 信封 `ok:false, code:'E_LITERAL_MENTION'`（保留 messageId），exit 1；
+ *   · 读到且干净 → `verify:{verified:true, found:true, hasLiteralMention:false}`，exit 0；
+ *   · 未定位/拿不到 messageId/读回异常 → `verify:{verified:false, found:false}` + stderr 警告，exit 0。
+ * 其它 plan（ding / group / chat / dm / emoji）无钩子，行为不变。
  */
-function settleSend({ plan, r, bin, json, dryRun, base = {} }) {
+async function settleSend({ plan, r, bin, json, dryRun, base = {} }) {
   if (dryRun) {
     const argv = Array.isArray(r?.argv) ? r.argv : [];
     process.stderr.write(`[dws-hub ${plan.command}] dry-run（未调用 dws）：${bin} ${argv.join(' ')}\n`);
@@ -819,13 +856,59 @@ function settleSend({ plan, r, bin, json, dryRun, base = {} }) {
   const idempotentHit = !!norm?.duplicated;
   if (norm?.ok) {
     const messageId = idempotentHit ? null : plan.messageIdOf(norm);
-    emitEnvelope({
+    const envelope = {
       ok: true, command: plan.command, ...base, messageId,
       uuid: plan.uuid, idempotentHit, dryRun: false,
       // `raw` = dws 原始串（诊断），`data` = 解析后的信封（emoji 的 `result:{}` 也在这里）
       raw: norm.raw ?? null, data: norm?.data ?? null,
-    }, json);
-    process.stderr.write(`[dws-hub ${plan.command}] ✓ 已送达${idempotentHit ? '（幂等命中：同键已发过，未重复发送）' : ''}\n`);
+    };
+    if (!plan.verifyAfterSend) {
+      emitEnvelope(envelope, json);
+      process.stderr.write(`[dws-hub ${plan.command}] ✓ 已送达${idempotentHit ? '（幂等命中：同键已发过，未重复发送）' : ''}\n`);
+      return 0;
+    }
+    const hitMsg = `[dws-hub ${plan.command}] ✓ 已送达${idempotentHit ? '（幂等命中：同键已发过，未重复发送）' : ''}\n`;
+    if (idempotentHit) {
+      envelope.verify = { skipped: 'idempotent' };
+      emitEnvelope(envelope, json);
+      process.stderr.write(hitMsg);
+      return 0;
+    }
+    let literal = false;
+    if (!messageId) {
+      envelope.verify = { verified: false, found: false };
+      process.stderr.write(`[dws-hub ${plan.command}] ⚠️ 发送回执未包含 messageId，无法读回校验（未验证）\n`);
+    } else {
+      try {
+        const read = await readMessage(messageId, { bin });
+        if (read.found && read.hasLiteralMention) {
+          literal = true;
+          envelope.verify = {
+            verified: false, found: true, hasLiteralMention: true,
+            ...(read.text ? { text: read.text } : {}),
+          };
+        } else if (read.found) {
+          envelope.verify = { verified: true, found: true, hasLiteralMention: false };
+        } else {
+          envelope.verify = { verified: false, found: false };
+          process.stderr.write(`[dws-hub ${plan.command}] ⚠️ 读回未定位到本次消息（可能延迟），稍后复核：${messageId}\n`);
+        }
+      } catch (e) {
+        envelope.verify = { verified: false, found: false };
+        process.stderr.write(`[dws-hub ${plan.command}] ⚠️ 读回校验异常（稍后复核）：${e?.message || e}\n`);
+      }
+    }
+    if (literal) {
+      envelope.ok = false;
+      envelope.code = 'E_LITERAL_MENTION';
+      emitEnvelope(envelope, json);
+      process.stderr.write(`[dws-hub ${plan.command}] ❌ 读回发现字面量 <@ 占位符（@ 未渲染）→ 用 edit 纠正（不要撤回重发）：${messageId}\n`);
+      return 1;
+    }
+    emitEnvelope(envelope, json);
+    process.stderr.write(envelope.verify?.verified
+      ? `[dws-hub ${plan.command}] ✓ 已送达（读回校验通过：无字面量占位符）\n`
+      : `[dws-hub ${plan.command}] ✓ 已送达（未完成读回验证，稍后复核）\n`);
     return 0;
   }
   const f = classifyDwsFailure(norm);
@@ -1044,7 +1127,7 @@ async function runDing(rest) {
         ok: r?.ok, error: r?.raw || r?.data?.error?.message,
       });
     }
-    return settleSend({ plan, r, bin, json, dryRun, base: { to: plan.to, type: plan.type } });
+    return await settleSend({ plan, r, bin, json, dryRun, base: { to: plan.to, type: plan.type } });
   } catch (e) {
     return settleSendError(e, json);
   }
@@ -1133,10 +1216,17 @@ function usage() {
   dws-hub read atme  [--days N] [--group <群名|openConversationId>] [--senders a,b] [--chat-id <cid>]
   dws-hub read chat  --conversation-id <cid> [--limit N] [--start <时间>] [--end <时间>] [--order asc|desc] [--page-all]
   dws-hub read search --query <关键词> [--group <群名>] [--conversation-id <cid>] [--days N] [--all-time] [--limit N] [--at-me]
+  dws-hub read members --group <cid|精确群名> [--types user|bot] [--query <姓名|群昵称|openDingTalkId>] [--page-limit N] [--json]
+  dws-hub read resource --conversation-id <cid> --message-id <msgId> [--resource-id <id>] [--type auto|mediaId|fileId|image|file] --output <相对文件路径> [--overwrite] [--dry-run] [--json]
+  dws-hub read resources --conversation-id <cid> --message-id <msgId> --output-dir <相对目录> [--list] [--overwrite] [--dry-run] [--json]
+  dws-hub resolve group --query <群名关键词|openConversationId> [--json]    # 只读解析；精确唯一才 resolved，多命中列候选绝不猜
+  dws-hub resolve user --query <姓名|工号> [--query …] [--group <cid|精确群名>] [--json]
+      （--query 可重复/逗号分隔，单批 ≤20；--group 时校验成员是否在群）
   dws-hub send dm    --to <id> [--to-kind user|open] --text <正文> [--uuid k] [--json] [--dry-run]
   dws-hub send group --group <cid> --text <正文> [--at <openId>…] [--allow-many-at] [--title 标题] [--uuid k] [--json] [--dry-run]
       （单条 @ >3 人：默认拒绝 E_MENTION_BUDGET；4~10 需 --allow-many-at；>10 永久禁止）
-  dws-hub send reply --ref-msg-id <msgId> --text <正文> (--conversation-id <cid> | --direct [--to <openId>]) [--as user|bot] [--uuid k] [--json] [--dry-run]
+  dws-hub send reply --ref-msg-id <msgId> --text <正文> (--conversation-id <cid> | --direct [--to <openId>]) [--at <openId>…] [--allow-many-at] [--as user|bot] [--uuid k] [--json] [--dry-run]
+      （--at 为额外 @，接口自动补齐占位符（正文不要写 <@id>）；--direct / --as bot 不支持 --at）
   dws-hub send chat  --chat-id <cid> --text <正文> [--at <openId>…] [--uuid k] [--json] [--dry-run]
   dws-hub emoji add|remove --conversation-id <cid> --msg-id <msgId> [--emoji 撒花] [--json] [--dry-run]
   dws-hub edit --conversation-id <cid> --message-id <msgId> --text <新正文> [--title 标题] [--no-verify] [--dry-run]
@@ -1144,7 +1234,7 @@ function usage() {
   dws-hub ding send --to <openDingTalkId> --content <正文> [--type app|sms|call] [--allow-cost] [--uuid k] [--json] [--dry-run]
   dws-hub ding send --to-list <openId,…> --content <正文> [--send] [--max N] [--type …] [--json]
       （批量默认只预览；--send 才真发；逐人独立幂等键 + ding-log）
-  dws-hub contact search --query <姓名或工号> [--json]    # 查 openDingTalkId（一次一人，不枚举群成员）
+  dws-hub contact search --query <姓名或工号> [--json]    # 查 openDingTalkId（一次一人；群成员校验用 read members / resolve user --group）
   dws-hub todo list [--limit N] [--json]          # 我的待办（账号级，多端同步）
   dws-hub todo add --text "<标题>" [--due ISO]    # 去重创建（标题已存在则跳过）
   （退出码：0 成功/幂等命中/dry-run · 1 业务未达成（读回断言失败/长连接不健康）· 2 参数 · 3 dws 失败 · 4 鉴权缺配 · 5 未预期）
@@ -1198,6 +1288,10 @@ async function main() {
   // send / emoji / ding 走专用通路：不建 hub 库（dry-run 必须零副作用）、退出码独立
   if (argv[0] === 'send' || argv[0] === 'emoji') return await runSendEmoji(argv[0], argv.slice(1));
   if (argv[0] === 'read') return await runRead(argv.slice(1));
+  if (argv[0] === 'resolve') {
+    const { runResolve } = await import('./dws/resolve-cli.mjs');
+    return await runResolve(argv.slice(1));
+  }
   if (argv[0] === 'ding') return await runDing(argv.slice(1));
   if (argv[0] === 'contact') return await runContact(argv.slice(1));
   if (argv[0] === 'todo') return await runTodo(argv.slice(1));

@@ -21,8 +21,14 @@
 Requires **Bun ≥ 1.1** (`bun:sqlite`) and the **`dws`** CLI on `PATH`, logged in with your own identity.
 Tested on macOS (launchd) and Linux (systemd `--user`, dws v1.0.x).
 
-> **Status: 0.1.0 — not published to npm yet.** The CLI surface is ported; publication is gated on an
-> independent acceptance run. Until then, run from source:
+Install from npm:
+
+```bash
+bun add -g dws-hub      # this README documents the 0.6.0 surface; pin @0.6.0 if npm serves an older version
+dws-hub --help
+```
+
+Or run from source:
 
 ```bash
 git clone https://github.com/minonl/dws-hub.git
@@ -30,13 +36,6 @@ cd dws-hub
 bun bin/dws-hub.mjs --help
 # optional: put it on PATH
 bun link
-```
-
-After publication the two commands below will work:
-
-```bash
-bun add -g dws-hub
-bunx dws-hub --help
 ```
 
 ## Quick start
@@ -56,8 +55,9 @@ bun bin/dws-hub.mjs read atme --days 1  # messages that mention me
 | Group | Commands |
 |---|---|
 | Guide | `guide` · `guide ding` · `guide at` · `guide send` · `guide notify` (channel semantics; no side effects) · `guide style` (message-writing cases; merges your personal style file) |
-| Read | `read auth` · `read atme` · `read chat` · `read search` |
-| Send | `send dm` · `send group` · `send reply` · `send chat` |
+| Read | `read auth` · `read atme` · `read chat` · `read search` · `read members` · `read resource` · `read resources` |
+| Resolve | `resolve group` · `resolve user` (read-only; ambiguity returns candidates, never guesses) |
+| Send | `send dm` · `send group` · `send reply` (extra @ via `--at`) · `send chat` |
 | Correct | `edit` · `emoji add/remove` · `ding send` |
 | Notify | `notify --consumer --title [--text] [--strength info\|strong\|critical] [--needs-decision]` — `info` = self-message; `strong` = DING → todo → calendar → self-message; `critical` = phone DING → …; dry-run by default (`--send` or `DWS_HUB_ENABLE=1` to really send) |
 | Listen / dispatch | `listen` · `consumers list/add/rm` · `follow add/rm/list/sync/status/scopes` · `pull` · `tick` · `probe` · `stream-status` · `health` · `ding-log` |

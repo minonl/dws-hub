@@ -23,6 +23,16 @@ test('at 专题限定 ≤3 人并给出占位符要求', () => {
   assert.match(text, /<@openId>/);
 });
 
+test('0.6.0：at/send 指引覆盖 reply --at、resolve/read members、资源下载', () => {
+  const at = renderGuide('at');
+  assert.match(at, /send reply .*--at/);
+  assert.match(at, /resolve group --query/);
+  assert.match(at, /read members --group/);
+  const send = renderGuide('send');
+  assert.match(send, /--at <openId>/);
+  assert.match(send, /read resource/);
+});
+
 test('未知主题抛 E_UNKNOWN_GUIDE_TOPIC', () => {
   assert.throws(() => renderGuide('nope'), (e) => e.code === 'E_UNKNOWN_GUIDE_TOPIC');
 });

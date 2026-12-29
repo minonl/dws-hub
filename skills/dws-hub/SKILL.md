@@ -17,14 +17,13 @@ in your output.
 ## 0. Setup
 
 ```bash
-# 0.1.0 is not on npm yet — run from source:
-git clone https://github.com/minonl/dws-hub.git && cd dws-hub
-bun bin/dws-hub.mjs --help
-bun link                    # optional: puts `dws-hub` on PATH
+bun add -g dws-hub      # requires >=0.6.0 for resolve / read resource(s) / reply --at
+dws-hub --help
 
-# after publication:
-bun add -g dws-hub
-bunx dws-hub --help
+# or run from source:
+# git clone https://github.com/minonl/dws-hub.git && cd dws-hub
+# bun bin/dws-hub.mjs --help
+# bun link                    # optional: puts `dws-hub` on PATH
 ```
 
 Then: `dws-hub doctor`（bun / dws / auth / data root / inbox / service）.
@@ -42,10 +41,25 @@ Then: `dws-hub doctor`（bun / dws / auth / data root / inbox / service）.
 dws-hub read atme  --days 7 [--group "<name|cid>"] [--senders id1,id2]
 dws-hub read chat  --conversation-id "<cid>" [--limit 20] [--start "2026-01-01 00:00:00"]
 dws-hub read search --query "keyword" [--group "<name|cid>"] [--days 7] [--at-me]
+
+# group / member / user lookups (read-only, never guess on ambiguity)
+dws-hub resolve group --query "<group name|cid>"          # exact unique → resolved; multiple → candidates
+dws-hub resolve user  --query "<name>" [--query "…"] [--group "<name|cid>"]   # batch ≤20; checks membership
+dws-hub read members  --group "<name|cid>" [--types user|bot] [--query "<name|group nick|openDingTalkId>"]
+
+# message resources (images / videos / voice / files)
+dws-hub read resource  --conversation-id "<cid>" --message-id "<msgId>" \
+  [--resource-id "<id>"] [--type auto|mediaId|fileId|image|file] --output "./downloads/file.bin" [--overwrite]
+dws-hub read resources --conversation-id "<cid>" --message-id "<msgId>" --output-dir "./downloads" [--list]
 ```
 
 Output is JSON: `{ ok, command, count, messages, … }`. **Check `count` and `complete/stopReason`
-before concluding "nothing there"** — incomplete ≠ empty.
+before concluding "nothing there"** — incomplete ≠ empty. `resolve group` / `resolve user` are
+**never-guess**: a non-unique, non-exact or incomplete lookup returns candidates / unknown + exit 1
+(never `resolved` without a complete exact-unique match); pass the exact name or cid after the user
+confirms. `read resource(s)` defaults to real download (pass `--dry-run` to
+preview); `--output` must be a relative file path inside the working directory, never absolute or `..`,
+and existing files are refused unless `--overwrite`.
 
 ## 1.5 Channel choice: DING vs @ (read this before mass-notifying)
 
@@ -81,8 +95,9 @@ dws-hub ding send --to-list "<id1,id2,…>" --content "…"          # preview: 
 dws-hub ding send --to-list "<id1,id2,…>" --content "…" --send   # actually send (per-person uuid + ding-log)
 ```
 
-Batch DING previews by default; `--send` is required. It never enumerates group members — resolve
-only the people the user named.
+Batch DING previews by default; `--send` is required. `contact search` resolves one person at a time;
+for explicit member checks use `dws-hub resolve user --group` or `dws-hub read members` (read-only,
+no caching) — resolve only the people the user named, and verify they are in the group before @.
 
 ## 1.6 Message style (copy a case, don't count characters)
 
@@ -103,8 +118,9 @@ dws-hub guide style          # 8 anonymized cases + 2 anti-cases
 ```bash
 # group message; @ mentions need a body placeholder paired with --at, otherwise the send is rejected
 dws-hub send group --group "<cid>" --text "hi <@openId>" --at "<openId>"
-# reply in thread (do NOT write @name and do NOT pass --at: the API adds it)
-dws-hub send reply --ref-msg-id "<msgId>" --conversation-id "<cid>" --text "…"
+# reply in thread: the API auto-mentions the replied author; extra mentions go via --at (never in the body)
+dws-hub send reply --ref-msg-id "<msgId>" --conversation-id "<cid>" --text "…" [--at "<openId>" …] [--allow-many-at]
+# (--at extra mentions are budgeted like group sends; --direct and --as bot cannot combine with --at)
 # single chat
 dws-hub send dm --to "<id>" --text "…" [--to-kind open]
 dws-hub send chat --chat-id "<cid>" --text "…" [--at "<openId>"] [--dry-run]
@@ -162,8 +178,10 @@ dws-hub anchors rescan [--minutes 120]
 
 ## 5. Hard rules (learned the hard way)
 
-1. **Reply mentions are automatic** — writing `@name` or passing `--at` on `reply` produces a double mention
-   or a literal `<@…>` in the message.
+1. **Reply mentions** — the replied author is mentioned automatically; write no `@name` / `<@id>` in the
+   body. Extra mentions use `--at <openId>…` (the CLI lets dws auto-fill placeholders) and are checked
+   by read-back on the sent `messageId`; `--direct` / `--as bot` reject `--at`. A literal `<@…>` in the
+   read-back => `E_LITERAL_MENTION` (exit 1; keep the messageId and fix with `edit`, never recall+repost).
 2. **Group mentions must be paired** — placeholder in the body **and** `--at`; otherwise the send is refused (exit 2).
 3. **Verify only your own `messageId`** — literals in older messages are historical; do not delete a successful send.
 4. **Idempotency** — pass `--uuid` when retrying; `idempotentHit: true` means it already happened; never retry blindly.

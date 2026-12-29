@@ -583,3 +583,241 @@ export async function conversationInfoByPeer({ openDingTalkId, bin } = {}) {
   }
   return { openConversationId: cid, title: info?.title, singleChat: info?.singleChat, raw: info };
 }
+
+/* ═══════════════════════════════════════════════════════════════════════════
+ * P0 群/成员解析只读原语（2026-12-29）
+ *
+ * 复用本模块严格信封 + hub 契约码映射（0/2/3/4）；只读、不缓存、不落盘。
+ * 完整性判定一律保守：任何「可能截断 / 还有下一页 / 部分失败」信号都判 complete=false。
+ * ═══════════════════════════════════════════════════════════════════════════ */
+
+/**
+ * 新读原语的信封解包：
+ * `dwsJson` 的 looksLikePayload 白名单不含 `groups` 等顶层字段 → 真实 `+my-groups`
+ * 顶层只有 groups/complete/... 时会被判 parsed=false（r.ok=false，但 exit 0 且 raw 是
+ * 合法单 JSON 对象）；strictEnvelope 已重解析 raw。这里在**显式验证期望键存在**
+ * （expectKeys）后接受该类成功 payload，避免把日志行当成功。其余失败口径与
+ * unwrapMapped 一致（契约码 2/3/4 + 非 0 抢救标 complete=false）。
+ */
+function unwrapRead(rIn, what, { salvageKeys = [], expectKeys = [] } = {}) {
+  const r = strictEnvelope(rIn);
+  const payload = r.data || {};
+  const unparsable = isUnparsable(payload);
+  const declared = payload.ok === false || payload.success === false || payload.outcome === 'failure';
+  const hasError = hasErrorEnvelope(payload);
+  if (!unparsable && !declared && !hasError) {
+    if (r.ok) return payload;
+    if (r.code === 0) {
+      const hasExpect = expectKeys.some((k) => (payload && k in payload) || (payload?.data && k in payload.data));
+      if (hasExpect) return payload;
+    }
+  }
+  const mapped = mapDwsExit(r);
+  const salvaged = !r.ok && r.code !== 0 && !unparsable && !declared && !hasError
+    && salvageKeys.some((k) => nonEmptyArray(payload, k));
+  if (salvaged && mapped.code === 3) return { ...payload, complete: false };
+  const detail = (r.raw || '').slice(0, 300) || payload.error?.message || `exit ${r.code}`;
+  const err = new Error(`${what} 失败：${detail}`);
+  err.code = mapped.code === 0 ? 3 : mapped.code;
+  err.retryable = mapped.retryable;
+  err.data = payload;
+  throw err;
+}
+
+/** 成员对象 openDingTalkId 键大小写兼容：补出小写 t 的 canonical 字段（保留原键）。 */
+function canonicalMember(m) {
+  if (!m || typeof m !== 'object') return m;
+  const id = m.openDingtalkId ?? m.openDingTalkId ?? null;
+  if (id == null) return m;
+  return { ...m, openDingtalkId: String(id) };
+}
+
+/**
+ * 我的群列表（`chat +my-groups`）→ { groups, complete, stopReason }
+ *
+ * 真实顶层字段：groups[]（conversationId/name/memberCount/type）、complete、hasMore、
+ * nextCursor、pagesFetched、stopReason。分页完整性保守判定：
+ * stopReason 表示 error/limit、hasMore=true、partial=true 一律 complete=false。
+ *
+ * @param {{pageAll?:boolean, pageLimit?:number, bin?:string}} [opts]
+ */
+export async function myGroups({ pageAll = true, pageLimit = 50, bin } = {}) {
+  assertPageLimit(pageLimit, 500, 'myGroups：pageLimit');
+  const args = ['chat', '+my-groups'];
+  if (pageAll) args.push('--page-all');
+  if (pageLimit != null) args.push('--page-limit', String(pageLimit));
+  args.push('--format', 'json');
+  const d = unwrapRead(await dwsJson(args, { bin, timeoutMs: 90_000 }), 'chat +my-groups', {
+    salvageKeys: ['groups'],
+    expectKeys: ['groups'],
+  });
+  const groups = pickArray(d, 'groups');
+  const stopReason = pickField(d, 'stopReason') ?? null;
+  const hasMore = pickField(d, 'hasMore');
+  const partial = pickField(d, 'partial') === true;
+  const rawComplete = pickField(d, 'complete');
+  const complete = (typeof rawComplete === 'boolean' ? rawComplete : pickComplete(d, { pageAll }))
+    && !stopReasonIsError(stopReason)
+    && hasMore !== true
+    && !partial;
+  return { groups, complete, stopReason };
+}
+
+/**
+ * 群名搜索（`chat +chat-search`）→ { chats, complete, stopReason }
+ *
+ * 真实顶层字段：chats[]（name/title/openConversationId/memberCount/groupType/
+ * ownerOpenDingtalkId 等）、complete、hasMore、nextCursor、stopReason、
+ * truncatedByPageLimit、partial、failedCount/failures。
+ * 任一部分失败 / 截断 / 还有下一页信号 → complete=false。
+ *
+ * @param {{query:string, limit?:number, pageAll?:boolean, pageLimit?:number, bin?:string}} [opts]
+ */
+export async function searchGroups({ query, limit, pageAll = true, pageLimit = 50, bin } = {}) {
+  const q = String(query ?? '').trim();
+  if (!q) badRequest('searchGroups：缺少 query（群名关键词）');
+  assertPageLimit(pageLimit, 500, 'searchGroups：pageLimit');
+  const args = ['chat', '+chat-search', '--query', q];
+  if (limit != null) args.push('--limit', String(limit));
+  if (pageAll) args.push('--page-all');
+  if (pageLimit != null) args.push('--page-limit', String(pageLimit));
+  args.push('--format', 'json');
+  const d = unwrapRead(await dwsJson(args, { bin, timeoutMs: 90_000 }), 'chat +chat-search', {
+    salvageKeys: ['chats'],
+    expectKeys: ['chats'],
+  });
+  const chats = pickArray(d, 'chats');
+  const stopReason = pickField(d, 'stopReason') ?? null;
+  const truncatedByPageLimit = pickField(d, 'truncatedByPageLimit') === true;
+  const partial = pickField(d, 'partial') === true;
+  const hasMore = pickField(d, 'hasMore') === true;
+  const failedRaw = pickField(d, 'failedCount');
+  const failedCount = Number.isFinite(Number(failedRaw)) ? Number(failedRaw) : 0;
+  const failures = pickField(d, 'failures');
+  const failuresLen = Array.isArray(failures) ? failures.length : 0;
+  const rawComplete = pickField(d, 'complete');
+  const complete = (typeof rawComplete === 'boolean' ? rawComplete : pickComplete(d, { pageAll }))
+    && !stopReasonIsError(stopReason)
+    && !truncatedByPageLimit
+    && !partial
+    && !hasMore
+    && failedCount === 0
+    && failuresLen === 0;
+  return { chats, complete, stopReason };
+}
+
+/** 会话信息错误是否属于「明确 not found / 空结果」（鉴权/网络/未知错误不算）。 */
+function conversationNotFound(e) {
+  if (e?.code === 4) return false;
+  if (isAuthError(e?.data)) return false;
+  const payload = e?.data || {};
+  const text = `${payload?.error?.message ?? ''} ${payload?.error?.reason ?? ''} ${payload?.error?.type ?? ''} ${e?.message ?? ''}`;
+  if (/unauthoriz|authentication|token|鉴权|未授权|授权失效|登录态失效|not\s*logged|请先登录/i.test(text)) return false;
+  return /not[\s_-]?found|不存在|找不到|未找到|no\s+such|no\s+conversation|invalid\s+(conversation|group|chat)|会话.*(不存在|无效|找不到)/i.test(text);
+}
+
+/**
+ * 按 openConversationId 查群会话信息（`chat +conversation-info --group <cid>`）→ 投影对象
+ *
+ * 返回 `{ openConversationId, title, name, memberCount, singleChat, type }`。
+ * 明确 not found / payload 无 conversationInfo → 抛常规错误并打 `notFound=true`
+ * （由解析层映射为 not_found；鉴权/网络/未知错误照常抛出，绝不当成 not_found）。
+ *
+ * @param {{group:string, bin?:string}} [opts]
+ */
+export async function conversationInfoByGroup({ group, bin } = {}) {
+  const id = String(group ?? '').trim();
+  if (!id) badRequest('conversationInfoByGroup：缺 group（openConversationId）');
+  const r = await dwsJson(['chat', '+conversation-info', '--group', id, '--format', 'json'], { bin });
+  let d;
+  try {
+    d = unwrapRead(r, 'chat +conversation-info', {
+      expectKeys: ['result', 'conversationInfo'],
+    });
+  } catch (e) {
+    if (conversationNotFound(e)) {
+      const err = new Error(`群会话不存在或查不到会话信息：${id}`);
+      err.code = 3;
+      err.retryable = false;
+      err.notFound = true;
+      err.data = e.data;
+      throw err;
+    }
+    throw e;
+  }
+  const info = d?.result?.conversationInfo ?? d?.conversationInfo
+    ?? d?.data?.result?.conversationInfo ?? d?.data?.conversationInfo ?? null;
+  if (!info || typeof info !== 'object') {
+    const err = new Error(`群会话不存在或会话信息为空：${id}`);
+    err.code = 3;
+    err.retryable = false;
+    err.notFound = true;
+    err.data = d;
+    throw err;
+  }
+  return {
+    openConversationId: info.openConversationId ?? id,
+    title: info.title ?? info.name ?? null,
+    name: info.name ?? info.title ?? null,
+    memberCount: info.memberCount ?? info.memberCountTotal ?? null,
+    singleChat: info.singleChat ?? null,
+    type: info.type ?? info.groupType ?? null,
+  };
+}
+
+/**
+ * 群成员列表（`chat +chat-members-list`）→ 统一成员信封
+ *
+ * 真实顶层：users[]、bots[]、buckets{}、complete、hasMore、nextCursor、failures、
+ * failedCount、partial、counts、conversationId。
+ * ⚠️ 成员 user 对象键是 `openDingtalkId`（小写 t），同时兼容 `openDingTalkId`。
+ * 完整性：`complete && !hasMore && !partial && failedCount===0`（且 failures 为空）
+ * 才算完整；否则标记 complete:false，同时保留原始字段。
+ *
+ * @param {{conversationId:string, memberTypes?:string|string[], pageLimit?:number, bin?:string}} [opts]
+ */
+export async function groupMembers({ conversationId, memberTypes, pageLimit = 50, bin } = {}) {
+  const cid = String(conversationId ?? '').trim();
+  if (!cid) badRequest('groupMembers：缺 conversationId（openConversationId）');
+  assertPageLimit(pageLimit, 500, 'groupMembers：pageLimit');
+  const args = ['chat', '+chat-members-list', '--conversation-id', cid];
+  let mtypes = memberTypes;
+  if (Array.isArray(mtypes)) mtypes = mtypes.join(',');
+  if (mtypes != null && String(mtypes).trim()) args.push('--member-types', String(mtypes).trim());
+  if (pageLimit != null) args.push('--page-limit', String(pageLimit));
+  args.push('--format', 'json');
+  const d = unwrapRead(await dwsJson(args, { bin, timeoutMs: 90_000 }), 'chat +chat-members-list', {
+    salvageKeys: ['users', 'bots'],
+    expectKeys: ['users', 'bots', 'buckets'],
+  });
+  const users = pickArray(d, 'users').map(canonicalMember);
+  const bots = pickArray(d, 'bots').map(canonicalMember);
+  const buckets = pickField(d, 'buckets');
+  const nextCursor = pickField(d, 'nextCursor') ?? null;
+  const counts = pickField(d, 'counts') ?? null;
+  const failuresRaw = pickField(d, 'failures');
+  const failures = Array.isArray(failuresRaw) ? failuresRaw : [];
+  const failedRaw = pickField(d, 'failedCount');
+  const failedCount = Number.isFinite(Number(failedRaw)) ? Number(failedRaw) : failures.length;
+  const partial = pickField(d, 'partial') === true;
+  const hasMore = pickField(d, 'hasMore') === true;
+  const rawComplete = pickField(d, 'complete');
+  // 严格口径：只有显式 complete===true 且其余完整性信号全部干净才算完整。
+  const complete = rawComplete === true
+    && !hasMore
+    && !partial
+    && failedCount === 0
+    && failures.length === 0;
+  return {
+    users,
+    bots,
+    buckets: buckets ?? null,
+    complete,
+    hasMore,
+    nextCursor,
+    failures,
+    failedCount,
+    partial,
+    counts,
+  };
+}
