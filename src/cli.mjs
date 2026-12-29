@@ -667,6 +667,15 @@ async function runEdit(rest) {
  * 退出码：0 = 成功；2 = 用法；3 = dws 失败；4 = 鉴权/身份不可用。
  */
 async function runRead(rest) {
+  // 资源下载子命令走独立模块（自包含参数解析/信封，避免把二进制/路径逻辑塞进 cli.mjs）
+  if (rest[0] === 'resource') {
+    const { runReadResource } = await import('./dws/resource-cli.mjs');
+    return await runReadResource(rest.slice(1));
+  }
+  if (rest[0] === 'resources') {
+    const { runReadResources } = await import('./dws/resource-cli.mjs');
+    return await runReadResources(rest.slice(1));
+  }
   const a = parseArgs(rest);
   const bin = typeof a.bin === 'string' ? a.bin : undefined;
   const str = (v) => (typeof v === 'string' ? v : undefined);
