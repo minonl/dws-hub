@@ -76,6 +76,24 @@ Single SQLite database (`<data root>/db/dws-hub.db`, WAL) with two families:
 - **Command template** (`DWS_HUB_INBOX_CMD`) is executed as a shell command you configure —
   treat it like any local configuration.
 
+### 5.1 Capability notes (0.6.0)
+
+- **Message resources (`read resource` / `read resources`)** — downloads images / videos / voice /
+  files referenced by a message's `resourceRefs` (read-only fetch via `+messages-mget` when resolving).
+  Output paths must stay inside the working directory (relative, no `..`, symlink-escape checked);
+  existing files are refused unless `--overwrite`; no `--yes` is passed to dws; post-download stat
+  verifies the file exists and is non-empty. Real download by default (`--dry-run` previews).
+- **Never-guess lookups (`resolve group` / `resolve user` / `read members`)** — read-only, no DB or
+  cache. Only an exact unique match (or an explicit conversation id) is `resolved`; multiple or fuzzy
+  matches return candidates with exit 1. Member checks use stable ids (openDingTalkId/userId), and an
+  incomplete member list yields `inGroup=null` rather than a false negative.
+- **Reply extra mentions (`send reply --at`)** — the API auto-mentions the replied author; explicit
+  `--at` values are forwarded to `--at-open-dingtalk-ids` (dws auto-fills placeholders; the body must
+  not contain `<@id>`). The mention budget counts only explicit `--at` (≤3 normal, 4–10 need
+  `--allow-many-at`, >10 rejected); `--direct` / `--as bot` refuse `--at`. After a real send the
+  message is read back by `messageId` (`chat message list-by-ids`); a literal `<@…>` fails with
+  `E_LITERAL_MENTION` (exit 1) and keeps the `messageId` for `edit` correction.
+
 ## 6. Configuration
 
 Priority: CLI flag → environment variable → built-in default.

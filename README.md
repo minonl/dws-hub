@@ -56,8 +56,9 @@ bun bin/dws-hub.mjs read atme --days 1  # messages that mention me
 | Group | Commands |
 |---|---|
 | Guide | `guide` · `guide ding` · `guide at` · `guide send` · `guide notify` (channel semantics; no side effects) · `guide style` (message-writing cases; merges your personal style file) |
-| Read | `read auth` · `read atme` · `read chat` · `read search` |
-| Send | `send dm` · `send group` · `send reply` · `send chat` |
+| Read | `read auth` · `read atme` · `read chat` · `read search` · `read members` · `read resource` · `read resources` |
+| Resolve | `resolve group` · `resolve user` (read-only; ambiguity returns candidates, never guesses) |
+| Send | `send dm` · `send group` · `send reply` (extra @ via `--at`) · `send chat` |
 | Correct | `edit` · `emoji add/remove` · `ding send` |
 | Notify | `notify --consumer --title [--text] [--strength info\|strong\|critical] [--needs-decision]` — `info` = self-message; `strong` = DING → todo → calendar → self-message; `critical` = phone DING → …; dry-run by default (`--send` or `DWS_HUB_ENABLE=1` to really send) |
 | Listen / dispatch | `listen` · `consumers list/add/rm` · `follow add/rm/list/sync/status/scopes` · `pull` · `tick` · `probe` · `stream-status` · `health` · `ding-log` |

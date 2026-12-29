@@ -64,7 +64,7 @@ const DING = `dws-hub guide ding —— DING（强提醒）
 
 取 openDingTalkId：
   dws-hub contact search --query "<姓名或工号>"
-  # 一次查一人；核对姓名 + id 后再发；不枚举群成员
+  # 一次查一人；核对姓名 + id 后再发；不枚举群成员（要批量解析/校验在群用 resolve user / read members）
 
 语义提醒：
   「ding 一下」「发 ding」「别 @」都是 DING 强提醒；不是 @ 人，也不是发群消息。
@@ -76,15 +76,19 @@ const AT = `dws-hub guide at —— @（群里点名）
 
 命令：
   dws-hub send group --group <cid> --text "<@openId> 正文" --at <openId>
+  dws-hub send reply --ref-msg-id <msgId> --conversation-id <cid> --text "正文" --at <openId>
+  # reply 的额外 @ 用 --at（可多人），接口自动补齐占位符；正文不要写 <@id> 或手写 @姓名
 
-渲染条件（缺一不可）：
+渲染条件（send group）：
   - 正文里有 <@openId> 占位符（只写一层尖括号，不要嵌套）
   - --at 传同一个 openDingTalkId
 
 坑：
   - 单条 >3 人：E_MENTION_BUDGET；4~10 加 --allow-many-at 才放行，>10 永久禁止
+  - reply 的 @ 预算只算显式 --at（自动 @ 被回复人不计）；--direct / --as bot 不允许 --at
   - 名单逐个 @（15 人）会让群里其他同事被动收 15 次提醒；批量通知改用 DING
-  - 对象必须在该群；不在群 → 群消息（不 @）+ 私聊/DING
+  - 对象必须在该群；先查再发：dws-hub resolve group --query "<群名>" / resolve user --query "<姓名>" --group "<群名|cid>" / read members --group <cid> --query "<姓名>"
+  - 不在群 → 群消息（不 @）+ 私聊/DING
   - 显示名可能和名单不一致（花名 / 曾用名，如 杨戴铭→刘鑫、安炜杰→炜杰）；
     发前用 userId 核对，别只看显示名
 `;
@@ -94,7 +98,8 @@ const SEND = `dws-hub guide send —— 发送通道与 AI 角标
 通道：
   - 群消息：dws-hub send group（可带 --at，≤3 人）
   - 单聊：dws-hub send dm --to <id> --to-kind user|open
-  - 引用回复：dws-hub send reply（@ 由接口自动带，正文禁写 @姓名 / <@id>）
+  - 引用回复：dws-hub send reply（接口自动 @ 被回复人；要额外 @ 别人加 --at <openId>…，正文禁写 @姓名 / <@id>）
+  - 资源下载：dws-hub read resource / read resources（图片/视频/文件；相对路径，默认不覆盖）
   - 强提醒：dws-hub ding send（见 dws-hub guide ding）
 
 AI 角标：
