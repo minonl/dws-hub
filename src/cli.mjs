@@ -1259,7 +1259,7 @@ function usage() {
   DWS_HUB_ENABLE=1     notify（通知阶梯）真发；缺省不调用 dws（dry-run），但仍会落台账/锚点并输出 JSON 回执
                         ⚠️ send / emoji / ding / edit / forward 不在该开关下：默认**真发**，只认显式 --dry-run
                         ⚠️ recall 默认只预览（不执行）；加 --yes 才真撤回；--dry-run 与 --yes 同时给时 dry-run 优先
-                        ℹ️ read （含 read message/resource(s)/members）/ resolve / send status 只读，不接受 --dry-run
+                        ℹ️ read message / read members / resolve / send status 只读，不接受 --dry-run；read resource(s) 默认真下、支持 --dry-run 预览
   DWS_HUB_HOME=<dir>   数据根（默认 ~/.dws-hub）
   DWS_HUB_DB=<path>    覆盖库路径（默认 $DWS_HUB_HOME/db/dws-hub.db）
   DWS_HUB_INBOX_CMD    投递命令模板（默认关闭；模板可用 $DWS_HUB_INBOX_* 变量）

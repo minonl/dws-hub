@@ -96,8 +96,8 @@ Core configuration and design notes: [docs/design.md](docs/design.md) (the most 
   (that switch belongs to `notify` only), so a service that imports them cannot silently dry-run.
 - `recall` is **preview by default** (it reads the target message and prints a preview without
   recalling); add `--yes` to actually recall; `--dry-run` wins if both are passed. Prefer `edit`
-  for content mistakes. Read-only commands (`read message`, `read resource(s)`, `resolve`, `send status`)
-  take no `--dry-run`.
+  for content mistakes. Read-only commands (`read message`, `resolve`, `send status`) take no `--dry-run`;
+  `read resource(s)` downloads locally and accepts `--dry-run` to preview.
 - `emoji` (and any conversation-scoped command) accepts either an `openConversationId` (`cid…`) or a
   **1:1 peer `openDingTalkId`** — the latter is resolved via `chat +conversation-info` before sending.
   Passing a peer id straight to `dws` yields the opaque business error 「会话标识解析结果为空」.

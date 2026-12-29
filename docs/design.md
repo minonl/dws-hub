@@ -70,8 +70,8 @@ Single SQLite database (`<data root>/db/dws-hub.db`, WAL) with two families:
 - **`notify` is dry-run by default** (`DWS_HUB_ENABLE=1` or `--send` to really send).
   `send` / `emoji` / `ding` / `edit` / `forward` send for real unless `--dry-run` is passed;
   `recall` is preview-by-default and executes only with `--yes` (`--dry-run` wins if both are given);
-  read-only commands (`read message`, `read resource(s)`, `resolve`, `send status`) take no `--dry-run`.
-  All documented in `--help`.
+  read-only commands (`read message`, `resolve`, `send status`) take no `--dry-run`; `read resource(s)`
+  downloads locally and accepts `--dry-run` to preview. All documented in `--help`.
 - **Bounded listening**: each long-connection window is bounded (`--stream-sec`, default 1500s).
   The *process* exits only with `--max-ticks`, or when supervised by `dws-hub service`.
 - **No credentials**: authentication belongs to `dws`; this package never stores tokens.
