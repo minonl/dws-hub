@@ -493,6 +493,108 @@ describe('runReadMessage', () => {
     expect(r3.stderr).toContain('E_READ_INCOMPLETE');
   });
 
+  test('decrypt 失败 / query_aborted 未知 reason → E_READ_INCOMPLETE；not_returned 显式缺失 mixed → partial exit0', async () => {
+    // 真实 decrypt 失败形状：messages 里有该消息但解密失败（partial:true + decryptFailedCount>0）
+    const decryptFailed = {
+      messages: [{ messageId: 'msg_demo', conversationId: 'cid_demo', text: 'cipher' }],
+      complete: false,
+      messagesComplete: true,
+      failedCount: 0,
+      failures: [],
+      partial: true,
+      decryptFailedCount: 1,
+      decryptFailures: [{ stage: 'message-decrypt', messageId: 'msg_demo', reason: 'policy_disabled' }],
+    };
+    const f1 = makeFake({ mget: [qOk(decryptFailed)] });
+    const r1 = await runCli(runReadMessage, f1, ['--message-id', 'msg_demo', '--json']);
+    expect(r1.code).toBe(1);
+    expect(r1.envelope).toMatchObject({
+      ok: false,
+      command: 'read.message',
+      code: 'E_READ_INCOMPLETE',
+      complete: false,
+      messagesComplete: true,
+      count: 1,
+      foundCount: 1,
+    });
+    expect(r1.envelope.ok).toBe(false);
+    expect(r1.envelope.messages).toEqual([decryptFailed.messages[0]]);
+    expect(r1.envelope.code).not.toBe('E_MESSAGE_NOT_FOUND');
+    expect(r1.stderr).toContain('E_READ_INCOMPLETE');
+
+    // query_aborted 混合形状：即使 notFound 列了该 id，reason=query_aborted 也是「结果未知」→ incomplete
+    const queryAbortedMixed = {
+      messages: [{ messageId: 'msg_demo_ok' }],
+      complete: false,
+      messagesComplete: false,
+      failedCount: 1,
+      failures: [{
+        stage: 'mget',
+        messageId: 'msg_demo_x',
+        reason: 'query_aborted',
+        error: '查询因非 ID 错误停止；此项读取结果未知',
+      }],
+      notFoundMessageIds: ['msg_demo_x'],
+    };
+    const f2 = makeFake({ mget: [qOk(queryAbortedMixed)] });
+    const r2 = await runCli(runReadMessage, f2, ['--message-id', 'msg_demo_ok,msg_demo_x', '--json']);
+    expect(r2.code).toBe(1);
+    expect(r2.envelope).toMatchObject({
+      ok: false,
+      command: 'read.message',
+      code: 'E_READ_INCOMPLETE',
+      count: 1,
+      foundCount: 1,
+    });
+    expect(r2.envelope.ok).toBe(false);
+    expect(r2.envelope.messages).toEqual([{ messageId: 'msg_demo_ok' }]);
+    expect(r2.stderr).toContain('E_READ_INCOMPLETE');
+
+    // 单 query_aborted → E_READ_INCOMPLETE（不能 E_MESSAGE_NOT_FOUND）
+    const queryAbortedSingle = {
+      messages: [],
+      complete: false,
+      messagesComplete: false,
+      failedCount: 1,
+      failures: [{
+        stage: 'mget',
+        messageId: 'msg_demo_x',
+        reason: 'query_aborted',
+        error: '查询因非 ID 错误停止；此项读取结果未知',
+      }],
+      notFoundMessageIds: ['msg_demo_x'],
+    };
+    const f3 = makeFake({ mget: [qOk(queryAbortedSingle)] });
+    const r3 = await runCli(runReadMessage, f3, ['--message-id', 'msg_demo_x', '--json']);
+    expect(r3.code).toBe(1);
+    expect(r3.envelope.code).toBe('E_READ_INCOMPLETE');
+    expect(r3.envelope.code).not.toBe('E_MESSAGE_NOT_FOUND');
+    expect(r3.stderr).toContain('E_READ_INCOMPLETE');
+
+    // not_returned 显式缺失 mixed 回归 → partial exit0
+    const notReturnedMixed = {
+      messages: [{ messageId: 'msg_demo' }],
+      complete: false,
+      messagesComplete: false,
+      failedCount: 1,
+      failures: [{ messageId: 'msg_demo_gone', reason: 'not_returned' }],
+      notFoundMessageIds: ['msg_demo_gone'],
+    };
+    const f4 = makeFake({ mget: [qOk(notReturnedMixed)] });
+    const r4 = await runCli(runReadMessage, f4, ['--message-id', 'msg_demo,msg_demo_gone', '--json']);
+    expect(r4.code).toBe(0);
+    expect(r4.envelope).toMatchObject({
+      ok: true,
+      command: 'read.message',
+      partial: true,
+      foundCount: 1,
+      count: 1,
+      missingMessageIds: ['msg_demo_gone'],
+      notFoundMessageIds: ['msg_demo_gone'],
+    });
+    expect(r4.envelope.messages).toEqual([{ messageId: 'msg_demo' }]);
+  });
+
   test('mget 失败：auth→4 / fail→3 / 非 JSON→5 / spawn→5', async () => {
     const fa = makeFake({ mget: [qAuth()] });
     const ra = await runCli(runReadMessage, fa, ['--message-id', 'msg_demo', '--json']);
@@ -828,6 +930,86 @@ describe('runRecall', () => {
     expect(r.envelope.executed).toBe(true);
     expect(r.envelope.verify).toEqual({ verified: true, state: 'absent', complete: false });
     expect(r.stderr).toContain('已撤回');
+  });
+
+  test('预检 query_aborted / decrypt 空 messages → E_READ_INCOMPLETE exit1 零 recall', async () => {
+    const queryAbortedSingle = {
+      messages: [],
+      complete: false,
+      messagesComplete: false,
+      failedCount: 1,
+      failures: [{
+        stage: 'mget',
+        messageId: 'msg_demo',
+        reason: 'query_aborted',
+        error: '查询因非 ID 错误停止；此项读取结果未知',
+      }],
+      notFoundMessageIds: ['msg_demo'],
+    };
+    const f1 = makeFake({ mget: [qOk(queryAbortedSingle)] });
+    const r1 = await runCli(runRecall, f1, ['--message-id', 'msg_demo', '--yes', '--json']);
+    expect(r1.code).toBe(1);
+    expect(r1.calls.length).toBe(1);
+    expect(r1.envelope).toMatchObject({
+      ok: false,
+      command: 'recall',
+      code: 'E_READ_INCOMPLETE',
+      messageId: 'msg_demo',
+    });
+    expect(r1.envelope.code).not.toBe('E_MESSAGE_NOT_FOUND');
+    expect(r1.calls.some((c) => c.includes('+messages-recall'))).toBe(false);
+    expect(r1.stderr).toContain('E_READ_INCOMPLETE');
+
+    const decryptEmpty = {
+      messages: [],
+      complete: false,
+      messagesComplete: true,
+      failedCount: 0,
+      failures: [],
+      partial: true,
+      decryptFailedCount: 1,
+      decryptFailures: [{ stage: 'message-decrypt', messageId: 'msg_demo', reason: 'policy_disabled' }],
+    };
+    const f2 = makeFake({ mget: [qOk(decryptEmpty)] });
+    const r2 = await runCli(runRecall, f2, ['--message-id', 'msg_demo', '--yes', '--json']);
+    expect(r2.code).toBe(1);
+    expect(r2.calls.length).toBe(1);
+    expect(r2.envelope).toMatchObject({
+      ok: false,
+      command: 'recall',
+      code: 'E_READ_INCOMPLETE',
+      messageId: 'msg_demo',
+    });
+    expect(r2.envelope.code).not.toBe('E_MESSAGE_NOT_FOUND');
+    expect(r2.calls.some((c) => c.includes('+messages-recall'))).toBe(false);
+    expect(r2.stderr).toContain('E_READ_INCOMPLETE');
+  });
+
+  test('--yes 读回 decrypt 空 messages（complete:false/messagesComplete:true/partial:true）→ verify unknown/verified:false exit0 警告', async () => {
+    const decryptReadback = {
+      messages: [],
+      complete: false,
+      messagesComplete: true,
+      failedCount: 0,
+      failures: [],
+      partial: true,
+      decryptFailedCount: 1,
+      decryptFailures: [{ stage: 'message-decrypt', messageId: 'msg_demo', reason: 'policy_disabled' }],
+    };
+    const f = makeFake({
+      mget: [foundResp(), qOk(decryptReadback)],
+      recall: [qOk(RECALL_OK_PAYLOAD)],
+    });
+    const r = await runCli(runRecall, f, ['--message-id', 'msg_demo', '--yes', '--json']);
+    expect(r.code).toBe(0);
+    expect(r.calls.length).toBe(3);
+    expect(r.envelope.ok).toBe(true);
+    expect(r.envelope.executed).toBe(true);
+    expect(r.envelope.verify).toEqual({ verified: false, state: 'unknown', complete: false });
+    expect(r.envelope.verify.verified).toBe(false);
+    expect(r.envelope.verify.state).toBe('unknown');
+    expect(r.stderr).toContain('未能确认');
+    expect(r.stderr).toContain('read message');
   });
 
   test('--dry-run + --yes → dry-run 优先预览零 recall', async () => {

@@ -157,6 +157,26 @@ function failureIdOf(failure) {
   return s === '' ? null : s;
 }
 
+/**
+ * 明确表示「消息不存在 / 未返回」的 failure.reason 白名单（大小写不敏感）。
+ * 其他 reason（如 query_aborted / response_shape_unknown / throttled）属于读取异常，
+ * **不得**当成显式缺失（否则会让 incomplete 被误判为已解释）。
+ */
+const EXPLICIT_MISSING_REASONS = new Set([
+  'invalid_message_id',
+  'not_returned',
+  'not_found',
+  'message_not_found',
+]);
+
+/** 取 failure.reason 的归一值（trim + 小写；缺失 → ''）。 */
+function failureReasonOf(failure) {
+  if (!failure || typeof failure !== 'object') return '';
+  const raw = failure.reason;
+  if (raw === undefined || raw === null) return '';
+  return String(raw).trim().toLowerCase();
+}
+
 function toStringList(list) {
   if (!Array.isArray(list)) return [];
   const out = [];
@@ -182,20 +202,29 @@ function toStringList(list) {
  *
  * 语义：
  *   · completeKnown = res.complete / res.messagesComplete 任一为 boolean；
- *   · completeSignalTrue = res.complete === true || res.messagesComplete === true；
+ *   · explicitFalse = res.complete === false || res.messagesComplete === false；
+ *   · completeSignalTrue = (任一 === true) && !explicitFalse
+ *       （显式 false 不能被另一项 true 掩盖：complete:false + messagesComplete:true → false）；
+ *   · partial = res.partial === true；decryptFailed = decryptFailedCount>0 或 decryptFailures 非空；
  *   · missing = res.missingMessageIds（= requested − found），notFoundSet = res.notFoundMessageIds；
- *   · failuresExplained = 每个 failure 都有可归属 id 且该 id 在 missing 且 in notFoundSet；
+ *   · failuresExplained = 每个 failure 都有可归属 id、该 id 在 missing 且 in notFoundSet，
+ *       **且** reason 在显式缺失白名单（invalid_message_id / not_returned / not_found /
+ *       message_not_found，大小写不敏感；query_aborted 等未知 reason 不算显式缺失）；
  *   · allMissingExplicit = missing>0 且全部 in notFoundSet；
  *   · explicitMissingResolved = allMissingExplicit && failuresExplained
  *       && (Number(res.failedCount) || 0) <= missing.length；
  *   · incomplete：
  *       1) !completeKnown → true（完整性字段缺失不得当完成）
  *       2) failures 未全部解释 或（failedCount>0 且 !explicitMissingResolved）→ true
- *       3) completeSignalTrue → false（即使 missing 不在 notFound，也按 complete 读确认 absent）
- *       4) 否则（complete/messagesComplete 为 false）→ !explicitMissingResolved
+ *       3) partial===true 或 decrypt 失败 → true（不能被 messagesComplete:true 掩盖）
+ *       4) explicitFalse → !explicitMissingResolved（已解释的显式缺失 mixed 形状不算不完整）
+ *       5) completeSignalTrue → false（即使 missing 不在 notFound，也按 complete 读确认 absent）
+ *       6) explicitMissingResolved → false；否则 true
  *
  * @param {object|null|undefined} res
  * @returns {{incomplete:boolean, completeKnown:boolean, completeSignalTrue:boolean,
+ *   explicitFalse:boolean, anyCompleteTrue:boolean, partial:boolean,
+ *   decryptFailedCount:number, decryptFailures:Array<object>,
  *   explicitMissingResolved:boolean, allMissingExplicit:boolean, failuresExplained:boolean,
  *   failuresUnexplained:boolean, unexplainedMissingIds:string[], explicitMissingIds:string[],
  *   unexplainedFailures:Array<object>, missingIds:string[], failedCount:number}}
@@ -203,7 +232,15 @@ function toStringList(list) {
 export function assessMget(res) {
   const r = res && typeof res === 'object' && !Array.isArray(res) ? res : {};
   const completeKnown = typeof r.complete === 'boolean' || typeof r.messagesComplete === 'boolean';
-  const completeSignalTrue = r.complete === true || r.messagesComplete === true;
+  const anyCompleteTrue = r.complete === true || r.messagesComplete === true;
+  const explicitFalse = r.complete === false || r.messagesComplete === false;
+  // 任一显式 false 都会覆盖 true（complete:false + messagesComplete:true 时不算完整信号）
+  const completeSignalTrue = anyCompleteTrue && !explicitFalse;
+
+  const partial = r.partial === true;
+  const decryptFailedCount = Number(r.decryptFailedCount) || 0;
+  const decryptFailures = Array.isArray(r.decryptFailures) ? r.decryptFailures : [];
+  const decryptFailed = decryptFailedCount > 0 || decryptFailures.length > 0;
 
   const missing = toStringList(r.missingMessageIds);
   const notFoundSet = new Set(toStringList(r.notFoundMessageIds));
@@ -217,7 +254,11 @@ export function assessMget(res) {
   const unexplainedFailures = [];
   for (const f of failures) {
     const fid = failureIdOf(f);
-    const explained = fid !== null && missingSet.has(fid) && notFoundSet.has(fid);
+    const reason = failureReasonOf(f);
+    const explained = fid !== null
+      && missingSet.has(fid)
+      && notFoundSet.has(fid)
+      && EXPLICIT_MISSING_REASONS.has(reason);
     if (!explained) unexplainedFailures.push(f);
   }
   const failuresExplained = unexplainedFailures.length === 0;
@@ -231,13 +272,21 @@ export function assessMget(res) {
   let incomplete;
   if (!completeKnown) incomplete = true;
   else if (failuresUnexplained || (failedCount > 0 && !explicitMissingResolved)) incomplete = true;
+  else if (partial || decryptFailed) incomplete = true;
+  else if (explicitFalse) incomplete = !explicitMissingResolved;
   else if (completeSignalTrue) incomplete = false;
-  else incomplete = !explicitMissingResolved;
+  else if (explicitMissingResolved) incomplete = false;
+  else incomplete = true;
 
   return {
     incomplete,
     completeKnown,
     completeSignalTrue,
+    explicitFalse,
+    anyCompleteTrue,
+    partial,
+    decryptFailedCount,
+    decryptFailures,
     explicitMissingResolved,
     allMissingExplicit,
     failuresExplained,
@@ -271,13 +320,16 @@ export function isMgetIncomplete(res) {
  *
  * 成功返回：
  *   `{ok:true, requested, requestedIds, messages, foundIds, missingMessageIds, complete,
- *     messagesComplete, failedCount, failures, notFoundMessageIds, partial, raw, data, argv}`
+ *     messagesComplete, failedCount, failures, notFoundMessageIds, partial,
+ *     decryptFailedCount, decryptFailures, raw, data, argv}`
  * 失败返回：
  *   `{ok:false, code, exit, message, hint?, raw, data, argv}`（classifyDwsFailure：3/4/5）。
  *
  * `missingMessageIds` = requestedIds 中不在 foundIds 的 id（按请求顺序）。
- * 完整性字段缺失如实 null（不假装 complete=true）；`partial` 宽容取 payload/data/result，缺省 null。
- * 该结果可直接交给 assessMget(res) 判断是否真正不完整（识别已解释的显式缺失 mixed 形状）。
+ * 完整性字段缺失如实 null（不假装 complete=true）；`partial` / `decryptFailedCount` /
+ * `decryptFailures` 宽容取 payload/data/result 嵌套（缺省 null / null / []）。
+ * 该结果可直接交给 assessMget(res) 判断是否真正不完整（识别已解释的显式缺失 mixed 形状，
+ * 以及 partial / SafeChat 解密失败等明确不完整信号）。
  *
  * @param {{msgIds?: string|string[], withReactions?: boolean, withThreads?: boolean, bin?: string, timeoutMs?: number}} [opts]
  * @returns {Promise<object>}
@@ -300,6 +352,8 @@ export async function mgetMessagesDetailed({
       failures: [],
       notFoundMessageIds: [],
       partial: null,
+      decryptFailedCount: null,
+      decryptFailures: [],
       raw: '',
       data: null,
       argv: [],
@@ -331,6 +385,8 @@ export async function mgetMessagesDetailed({
   const notFoundRaw = pickField(payload, 'notFoundMessageIds');
   const notFoundMessageIds = Array.isArray(notFoundRaw) ? notFoundRaw : [];
   const partial = pickFlagField(payload, 'partial');
+  const decryptFailedCount = pickNumberField(payload, 'decryptFailedCount');
+  const decryptFailures = pickArrayField(payload, 'decryptFailures');
 
   const foundIds = requestedIds.filter((id) => messages.some((m) => messageMatchesId(m, id)));
   const missingMessageIds = requestedIds.filter((id) => !foundIds.includes(id));
@@ -348,6 +404,8 @@ export async function mgetMessagesDetailed({
     failures,
     notFoundMessageIds,
     partial,
+    decryptFailedCount,
+    decryptFailures,
     raw: r.raw ?? '',
     data: payload,
     argv,

@@ -232,6 +232,9 @@ describe('mgetMessagesDetailed', () => {
     expect(res.failedCount).toBe(0);
     expect(res.failures).toEqual([]);
     expect(res.notFoundMessageIds).toEqual(['msg_gone']);
+    expect(res.partial).toBe(null);
+    expect(res.decryptFailedCount).toBe(null);
+    expect(res.decryptFailures).toEqual([]);
     expect(res.argv).toEqual([
       'chat', '+messages-mget', '--msg-ids', 'msg_demo,msg_gone,msg_two',
       '--no-reactions', '--no-threads', '--format', 'json',
@@ -306,6 +309,40 @@ describe('mgetMessagesDetailed', () => {
     expect(r4.partial).toBe(null);
   });
 
+  test('decrypt 形状：带回 partial/decryptFailedCount/decryptFailures（顶层与 data/result 嵌套）', async () => {
+    const payload = {
+      messages: [{ messageId: 'msg_visible', conversationId: 'cid_demo', text: 'hi' }],
+      complete: false,
+      messagesComplete: true,
+      failedCount: 0,
+      failures: [],
+      partial: true,
+      decryptFailedCount: 1,
+      decryptFailures: [{ stage: 'message-decrypt', messageId: 'msg_hidden', reason: 'policy_disabled' }],
+    };
+    const f = makeFake({ payload });
+    const res = await mgetMessagesDetailed({ msgIds: 'msg_visible', bin: f.fake });
+    expect(res.ok).toBe(true);
+    expect(res.partial).toBe(true);
+    expect(res.decryptFailedCount).toBe(1);
+    expect(res.decryptFailures).toEqual(payload.decryptFailures);
+
+    const f2 = makeFake({
+      payload: { data: { messages: [], complete: true, partial: false, decryptFailedCount: '2', decryptFailures: null } },
+    });
+    const r2 = await mgetMessagesDetailed({ msgIds: 'msg_a', bin: f2.fake });
+    expect(r2.partial).toBe(false);
+    expect(r2.decryptFailedCount).toBe(2);
+    expect(r2.decryptFailures).toEqual([]);
+
+    const f3 = makeFake({
+      payload: { result: { messages: [], complete: true, decryptFailures: [{ messageId: 'msg_hidden' }] } },
+    });
+    const r3 = await mgetMessagesDetailed({ msgIds: 'msg_a', bin: f3.fake });
+    expect(r3.decryptFailedCount).toBe(null);
+    expect(r3.decryptFailures).toEqual([{ messageId: 'msg_hidden' }]);
+  });
+
   test('真实 mixed 形状（显式缺失已解释）：missingMessageIds=[bad]，assessMget 不算 incomplete', async () => {
     const payload = {
       complete: false,
@@ -337,6 +374,28 @@ describe('mgetMessagesDetailed', () => {
     expect(a.explicitMissingResolved).toBe(true);
     expect(a.explicitMissingIds).toEqual(['msg_bad']);
     expect(a.unexplainedMissingIds).toEqual([]);
+  });
+
+  test('query_aborted 混合（1 命中 + 1 aborted）：missing 已列入 notFound 也不算完成', async () => {
+    const payload = {
+      messages: [{ messageId: 'msg_valid', conversationId: 'cid_demo' }],
+      complete: false,
+      messagesComplete: false,
+      failedCount: 1,
+      failures: [{
+        stage: 'mget', messageId: 'msg_aborted', reason: 'query_aborted',
+        error: '查询因非 ID 错误停止；此项读取结果未知',
+      }],
+      notFoundMessageIds: ['msg_aborted'],
+    };
+    const f = makeFake({ payload });
+    const res = await mgetMessagesDetailed({ msgIds: 'msg_valid,msg_aborted', bin: f.fake });
+    expect(res.foundIds).toEqual(['msg_valid']);
+    expect(res.missingMessageIds).toEqual(['msg_aborted']);
+    const a = assessMget(res);
+    expect(a.failuresExplained).toBe(false);
+    expect(a.failuresUnexplained).toBe(true);
+    expect(a.incomplete).toBe(true);
   });
 
   test('真实单缺失形状（仅 missing id）：assessMget 不算 incomplete', async () => {
@@ -513,10 +572,10 @@ describe('assessMget', () => {
 
   test('failure 归属 id 兼容 openMessageId / msgId / id（string/number）', () => {
     for (const failure of [
-      { openMessageId: 'msg_bad' },
-      { msgId: 'msg_bad' },
-      { id: 'msg_bad' },
-      { messageId: 123 },
+      { openMessageId: 'msg_bad', reason: 'invalid_message_id' },
+      { msgId: 'msg_bad', reason: 'not_returned' },
+      { id: 'msg_bad', reason: 'not_found' },
+      { messageId: 123, reason: 'message_not_found' },
     ]) {
       const id = failure.messageId ?? failure.openMessageId ?? failure.msgId ?? failure.id;
       const a = assessMget({
@@ -549,6 +608,116 @@ describe('assessMget', () => {
       failures: [mixedFailure],
       missingMessageIds: ['msg_bad'], notFoundMessageIds: ['msg_bad'],
     }).incomplete).toBe(true);
+  });
+
+  test('decrypt 失败形状（complete:false + messagesComplete:true + partial:true）→ incomplete true / completeSignalTrue false', () => {
+    const a = assessMget({
+      complete: false,
+      messagesComplete: true,
+      failedCount: 0,
+      failures: [],
+      partial: true,
+      decryptFailedCount: 1,
+      decryptFailures: [{ stage: 'message-decrypt', messageId: 'msg_demo', reason: 'policy_disabled' }],
+      missingMessageIds: [],
+      notFoundMessageIds: [],
+    });
+    expect(a.completeKnown).toBe(true);
+    expect(a.explicitFalse).toBe(true);
+    expect(a.anyCompleteTrue).toBe(true);
+    expect(a.completeSignalTrue).toBe(false);
+    expect(a.partial).toBe(true);
+    expect(a.decryptFailedCount).toBe(1);
+    expect(a.decryptFailures.length).toBe(1);
+    expect(a.incomplete).toBe(true);
+  });
+
+  test('partial / decrypt 失败不能被 complete:true+messagesComplete:true 掩盖', () => {
+    const base = {
+      complete: true, messagesComplete: true, failedCount: 0, failures: [],
+      missingMessageIds: [], notFoundMessageIds: [],
+    };
+    const p = assessMget({ ...base, partial: true });
+    expect(p.completeSignalTrue).toBe(true);
+    expect(p.incomplete).toBe(true);
+
+    const d1 = assessMget({ ...base, decryptFailedCount: '1', decryptFailures: [] });
+    expect(d1.decryptFailedCount).toBe(1);
+    expect(d1.incomplete).toBe(true);
+
+    const d2 = assessMget({ ...base, decryptFailedCount: null, decryptFailures: [{ messageId: 'msg_demo' }] });
+    expect(d2.incomplete).toBe(true);
+  });
+
+  test('显式 false 覆盖 messagesComplete:true（无显式缺失 → incomplete true）', () => {
+    const a = assessMget({
+      complete: false, messagesComplete: true, failedCount: 0, failures: [],
+      missingMessageIds: ['msg_demo'], notFoundMessageIds: [],
+    });
+    expect(a.completeKnown).toBe(true);
+    expect(a.explicitFalse).toBe(true);
+    expect(a.completeSignalTrue).toBe(false);
+    expect(a.incomplete).toBe(true);
+  });
+
+  test('mixed 显式缺失 + complete:false/messagesComplete:true 不回归', () => {
+    const a = assessMget({
+      complete: false, messagesComplete: true, failedCount: 1,
+      failures: [mixedFailure],
+      missingMessageIds: ['msg_bad'], notFoundMessageIds: ['msg_bad'],
+    });
+    expect(a.completeSignalTrue).toBe(false);
+    expect(a.explicitMissingResolved).toBe(true);
+    expect(a.incomplete).toBe(false);
+  });
+
+  test('显式缺失 reason 白名单（大小写不敏感）：invalid_message_id / not_returned / not_found / message_not_found', () => {
+    for (const reason of ['invalid_message_id', 'invalid_MESSAGE_id', 'not_returned', 'Not_Returned', 'not_found', 'message_not_found']) {
+      const a = assessMget({
+        complete: false, messagesComplete: false, failedCount: 1,
+        failures: [{ messageId: 'msg_bad', reason }],
+        missingMessageIds: ['msg_bad'], notFoundMessageIds: ['msg_bad'],
+      });
+      expect(a.failuresExplained).toBe(true);
+      expect(a.explicitMissingResolved).toBe(true);
+      expect(a.incomplete).toBe(false);
+    }
+  });
+
+  test('query_aborted 混合（1 命中 + 1 aborted）不得当显式缺失 → incomplete true', () => {
+    const a = assessMget({
+      complete: false, messagesComplete: false, failedCount: 1,
+      failures: [{
+        stage: 'mget', messageId: 'msg_aborted', reason: 'query_aborted',
+        error: '查询因非 ID 错误停止；此项读取结果未知',
+      }],
+      missingMessageIds: ['msg_aborted'],
+      notFoundMessageIds: ['msg_aborted'],
+    });
+    expect(a.failuresExplained).toBe(false);
+    expect(a.failuresUnexplained).toBe(true);
+    expect(a.unexplainedFailures.length).toBe(1);
+    expect(a.unexplainedFailures[0].reason).toBe('query_aborted');
+    expect(a.explicitMissingResolved).toBe(false);
+    expect(a.incomplete).toBe(true);
+  });
+
+  test('未知/缺失 reason（response_shape_unknown / throttled / 无 reason）不算 explained', () => {
+    for (const failure of [
+      { messageId: 'msg_bad', reason: 'response_shape_unknown' },
+      { messageId: 'msg_bad', reason: 'throttled' },
+      { messageId: 'msg_bad' },
+      { messageId: 'msg_bad', reason: '' },
+    ]) {
+      const a = assessMget({
+        complete: false, messagesComplete: false, failedCount: 1,
+        failures: [failure],
+        missingMessageIds: ['msg_bad'], notFoundMessageIds: ['msg_bad'],
+      });
+      expect(a.failuresExplained).toBe(false);
+      expect(a.failuresUnexplained).toBe(true);
+      expect(a.incomplete).toBe(true);
+    }
   });
 
   test('null / 非对象安全：不抛错', () => {
@@ -725,6 +894,52 @@ describe('verifyMessagePresence', () => {
     const r3 = await verifyMessagePresence({ messageId: 'msg_demo', bin: f3.fake });
     expect(r3.state).toBe('unknown');
     expect(r3.verified).toBe(false);
+  });
+
+  test('unknown：空 messages + complete:false + messagesComplete:true + partial + decrypt 失败 → 不得判 absent', async () => {
+    const payload = {
+      messages: [],
+      complete: false,
+      messagesComplete: true,
+      failedCount: 0,
+      failures: [],
+      partial: true,
+      decryptFailedCount: 1,
+      decryptFailures: [{ stage: 'message-decrypt', messageId: 'msg_demo', reason: 'policy_disabled' }],
+    };
+    const f = makeFake({ payload });
+    const r = await verifyMessagePresence({ messageId: 'msg_demo', bin: f.fake });
+    expect(r.state).toBe('unknown');
+    expect(r.verified).toBe(false);
+    expect(r.complete).toBe(false);
+    expect(r.detail.reason).toBe('mget_incomplete');
+    expect(r.detail.assess.completeSignalTrue).toBe(false);
+    expect(r.detail.assess.incomplete).toBe(true);
+    expect(r.detail.assess.partial).toBe(true);
+    expect(r.detail.assess.decryptFailedCount).toBe(1);
+  });
+
+  test('unknown：单 query_aborted（含 notFoundMessageIds）→ incomplete → unknown，不得 absent', async () => {
+    const payload = {
+      messages: [],
+      complete: false,
+      messagesComplete: false,
+      failedCount: 1,
+      failures: [{
+        stage: 'mget', messageId: 'msg_demo', reason: 'query_aborted',
+        error: '查询因非 ID 错误停止；此项读取结果未知',
+      }],
+      notFoundMessageIds: ['msg_demo'],
+    };
+    const f = makeFake({ payload });
+    const r = await verifyMessagePresence({ messageId: 'msg_demo', bin: f.fake });
+    expect(r.state).toBe('unknown');
+    expect(r.verified).toBe(false);
+    expect(r.detail.reason).toBe('mget_incomplete');
+    expect(r.detail.explicitNotFound).toBe(true);
+    expect(r.detail.assess.failuresExplained).toBe(false);
+    expect(r.detail.assess.failuresUnexplained).toBe(true);
+    expect(r.detail.assess.incomplete).toBe(true);
   });
 
   test('缺少 messageId → unknown 且不 spawn', async () => {
