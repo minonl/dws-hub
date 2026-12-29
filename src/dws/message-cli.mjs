@@ -17,13 +17,13 @@
 import { dwsJson } from './dws.mjs';
 import {
   MAX_MGET_IDS,
+  assessMget,
   buildForwardArgs,
   buildRecallArgs,
   buildSendStatusArgs,
   defaultForwardUuid,
   extractForwardedMessage,
   findMessageById,
-  isMgetIncomplete,
   mgetMessagesDetailed,
   normalizeMessageIds,
   truncateText,
@@ -319,7 +319,9 @@ export async function runReadMessage(argv = [], ioIn = {}) {
       argv: res.argv,
     };
 
-    if (isMgetIncomplete(res)) {
+    // 判定顺序：先用 assessMget（D 核心语义）区分「显式缺失已解释」与真正不完整；
+    // 真实混合形状（1 命中 + 1 显式缺失）不算 incomplete，单显式缺失落 E_MESSAGE_NOT_FOUND。
+    if (assessMget(res).incomplete) {
       const env = {
         ok: false,
         ...base,
@@ -462,7 +464,7 @@ export async function runRecall(argv = [], ioIn = {}) {
 
     const foundMessage = findMessageById(pre.messages, msgId);
     if (!foundMessage) {
-      if (isMgetIncomplete(pre)) {
+      if (assessMget(pre).incomplete) {
         const env = {
           ok: false,
           command,
@@ -615,10 +617,38 @@ export async function runRecall(argv = [], ioIn = {}) {
 
 const FORWARD_USAGE = '用法：dws-hub forward --message-id <id> --from-conversation-id <srcCid> --to-conversation-id <destCid> [--uuid <k>] [--no-verify] [--dry-run] [--json] [--bin dws]';
 
+/**
+ * forward 失败分类（脱敏）：保留 code/exit/message/hint，但**不**把 raw/data 或原始响应片段
+ * 带进信封/文案（forward 响应可能回显源消息正文）。message 只取 error.message 或通用描述。
+ */
+function sanitizeForwardFailure(r) {
+  const f = classifyDwsFailure(r);
+  const err = r?.data?.error;
+  const type = err && typeof err === 'object' ? err.type : null;
+  const errMsg = typeof err === 'string'
+    ? err
+    : (typeof err?.message === 'string' ? err.message : '');
+  let message = 'dws 调用失败（已省略原始响应）';
+  if (type === 'spawn_error') {
+    message = `无法启动 dws：${errMsg || 'spawn 失败'}`;
+  } else if (type === 'timeout') {
+    message = 'dws 调用超时';
+  } else if (f.code === 'E_INTERNAL') {
+    message = 'dws 转发输出不是合法 JSON（已省略原始响应）';
+  } else if (f.code === 'E_AUTH') {
+    message = `dws 判定鉴权/身份不可用${errMsg ? `：${errMsg.slice(0, 200)}` : ''}`;
+  } else if (f.code === 'E_DWS_FAILED') {
+    message = `dws 返回失败${errMsg ? `：${errMsg.slice(0, 300)}` : '（已省略原始响应）'}`;
+  } else {
+    message = f.message;
+  }
+  return { code: f.code, exit: f.exit, message, hint: f.hint ?? null };
+}
+
 function emitForwardFailure(io, json, {
   r, argv, msgId, srcConversationId, destConversationId, uuid,
 }) {
-  const f = classifyDwsFailure(r);
+  const f = sanitizeForwardFailure(r);
   const env = {
     ok: false,
     command: 'forward',
@@ -631,8 +661,6 @@ function emitForwardFailure(io, json, {
     code: f.code,
     message: f.message,
     ...(f.hint ? { hint: f.hint } : {}),
-    data: r.data ?? null,
-    raw: r.raw ?? '',
     argv,
   };
   emitErrorEnvelope(io, env, json);
@@ -775,8 +803,6 @@ export async function runForward(argv = [], ioIn = {}) {
         uuid,
         idempotentHit: true,
         verify: { skipped: 'idempotent' },
-        data: norm.data ?? null,
-        raw: norm.raw ?? '',
         argv: forwardArgv,
       }, json);
       io.stderr(`[dws-hub ${command}] ✓ 幂等命中（同 uuid「${uuid}」已转发过，未重复转发、未读回）\n`);
@@ -806,8 +832,6 @@ export async function runForward(argv = [], ioIn = {}) {
         requestedDestConversationId: destConversationId,
         uuid,
         idempotentHit: false,
-        data: norm.data ?? null,
-        raw: norm.raw ?? '',
         argv: forwardArgv,
       };
       emitErrorEnvelope(io, env, json);
@@ -826,8 +850,6 @@ export async function runForward(argv = [], ioIn = {}) {
         uuid,
         idempotentHit: false,
         verify: { verified: false, reason: 'no_message_id' },
-        data: norm.data ?? null,
-        raw: norm.raw ?? '',
         argv: forwardArgv,
       }, json);
       io.stderr(`[dws-hub ${command}] ⚠️ 转发回执成功但未返回 messageId，无法读回校验；请用 read message 或 read chat 人工复核\n`);
@@ -846,8 +868,6 @@ export async function runForward(argv = [], ioIn = {}) {
         uuid,
         idempotentHit: false,
         verify: { skipped: 'no-verify' },
-        data: norm.data ?? null,
-        raw: norm.raw ?? '',
         argv: forwardArgv,
       }, json);
       io.stderr(`[dws-hub ${command}] ✓ 已转发 ${forwardedMessageId}（--no-verify 跳过读回）\n`);
@@ -862,6 +882,18 @@ export async function runForward(argv = [], ioIn = {}) {
       vp = { verified: false, state: 'unknown', complete: null, detail: { error: e?.message || String(e) } };
     }
     const vstate = vp?.state;
+    const forwardSuccessBase = {
+      ok: true,
+      command,
+      dryRun: false,
+      messageId: forwardedMessageId,
+      srcConversationId,
+      destConversationId: returnedCid ?? destConversationId,
+      requestedDestConversationId: destConversationId,
+      uuid,
+      idempotentHit: false,
+      argv: forwardArgv,
+    };
     if (vstate === 'present') {
       const detailCid = pickStr(vp?.detail?.conversationId);
       if (detailCid && detailCid !== destConversationId) {
@@ -879,48 +911,35 @@ export async function runForward(argv = [], ioIn = {}) {
           uuid,
           idempotentHit: false,
           verify: { verified: false, found: true, conversationId: detailCid },
-          data: norm.data ?? null,
-          raw: norm.raw ?? '',
           argv: forwardArgv,
         };
         emitErrorEnvelope(io, env, json);
         return 1;
       }
+      if (!detailCid) {
+        // 读回未携带 conversationId：不能声称已确认到达目标会话
+        emitEnvelope(io, {
+          ...forwardSuccessBase,
+          verify: {
+            verified: false,
+            found: true,
+            conversationId: null,
+            reason: 'conversation_unknown',
+          },
+        }, json);
+        io.stderr(`[dws-hub ${command}] ⚠️ 读回已定位 ${forwardedMessageId}，但读回未确认所属会话（conversationId 缺失），无法确认已到达目标会话 ${destConversationId}；请用 read message 复核\n`);
+        return 0;
+      }
       emitEnvelope(io, {
-        ok: true,
-        command,
-        dryRun: false,
-        messageId: forwardedMessageId,
-        srcConversationId,
-        destConversationId: returnedCid ?? destConversationId,
-        requestedDestConversationId: destConversationId,
-        uuid,
-        idempotentHit: false,
-        verify: { verified: true, found: true, conversationId: detailCid ?? null },
-        data: norm.data ?? null,
-        raw: norm.raw ?? '',
-        argv: forwardArgv,
+        ...forwardSuccessBase,
+        verify: { verified: true, found: true, conversationId: destConversationId },
       }, json);
       io.stderr(`[dws-hub ${command}] ✓ 已转发 ${forwardedMessageId} → ${returnedCid ?? destConversationId}（读回已定位）\n`);
       return 0;
     }
 
     const verify = { verified: false, found: false, state: vstate === 'absent' ? 'absent' : 'unknown' };
-    emitEnvelope(io, {
-      ok: true,
-      command,
-      dryRun: false,
-      messageId: forwardedMessageId,
-      srcConversationId,
-      destConversationId: returnedCid ?? destConversationId,
-      requestedDestConversationId: destConversationId,
-      uuid,
-      idempotentHit: false,
-      verify,
-      data: norm.data ?? null,
-      raw: norm.raw ?? '',
-      argv: forwardArgv,
-    }, json);
+    emitEnvelope(io, { ...forwardSuccessBase, verify }, json);
     io.stderr(`[dws-hub ${command}] ⚠️ 读回未定位（可能延迟），用 read message 复核：${forwardedMessageId}（state=${verify.state}）\n`);
     return 0;
   } catch (e) {
@@ -991,10 +1010,22 @@ export async function runSendStatus(argv = [], ioIn = {}) {
 
     const payload = r.data && typeof r.data === 'object' && !Array.isArray(r.data) ? r.data : {};
     const messageRef = payload.messageRef ?? payload.data?.messageRef ?? payload.result?.messageRef ?? null;
-    const messageId = messageRef?.openMessageId ?? messageRef?.messageId ?? null;
-    const conversationId = messageRef?.openConversationId ?? messageRef?.conversationId ?? null;
+    const messageId = messageRef?.openMessageId ?? messageRef?.messageId
+      ?? payload.result?.openMessageId ?? payload.result?.messageId
+      ?? payload.data?.result?.openMessageId ?? payload.data?.result?.messageId
+      ?? payload.openMessageId ?? payload.data?.openMessageId
+      ?? null;
+    const conversationId = messageRef?.openConversationId ?? messageRef?.conversationId
+      ?? payload.result?.openConversationId ?? payload.result?.conversationId
+      ?? payload.data?.result?.openConversationId ?? payload.data?.result?.conversationId
+      ?? payload.openConversationId ?? payload.data?.openConversationId
+      ?? null;
     // sendStatus 只做字段投影（不造布尔）；查询成功即 exit 0，即使 sendStatus 表示失败
-    const sendStatus = payload.result?.sendStatus ?? payload.sendStatus ?? payload.data?.result?.sendStatus ?? null;
+    const sendStatus = payload.result?.sendStatus ?? payload.result?.status
+      ?? payload.sendStatus ?? payload.status
+      ?? payload.data?.result?.sendStatus ?? payload.data?.result?.status
+      ?? payload.data?.status ?? payload.data?.sendStatus
+      ?? null;
     const nextActions = payload.nextActions ?? payload.data?.nextActions ?? payload.result?.nextActions ?? null;
     const result = payload.result ?? payload.data?.result ?? null;
 

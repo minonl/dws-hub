@@ -148,11 +148,111 @@ export function findMessageById(messages, id) {
   return null;
 }
 
+/** 从 failure 对象取可归属的消息 id（messageId ?? openMessageId ?? msgId ?? id）；无 → null。 */
+function failureIdOf(failure) {
+  if (!failure || typeof failure !== 'object') return null;
+  const raw = failure.messageId ?? failure.openMessageId ?? failure.msgId ?? failure.id;
+  if (raw === undefined || raw === null) return null;
+  const s = String(raw).trim();
+  return s === '' ? null : s;
+}
+
+function toStringList(list) {
+  if (!Array.isArray(list)) return [];
+  const out = [];
+  const seen = new Set();
+  for (const v of list) {
+    if (v === undefined || v === null) continue;
+    const s = String(v).trim();
+    if (s === '' || seen.has(s)) continue;
+    seen.add(s);
+    out.push(s);
+  }
+  return out;
+}
+
 /**
- * mget 响应是否**披露为不完整**（任何一项明确不完整即 true；缺失/null 不算）。
+ * 评估 mget 结果是否**真正不完整**（识别「显式缺失已解释」的真实 dws 形状）。
  *
- * 判据：`res.complete === false` || `res.messagesComplete === false`
- *    || `Number(res.failedCount) > 0` || `failures` 非空数组。
+ * 真实 `dws chat +messages-mget --msg-ids <valid>,<missing>` 会返回：
+ *   `{complete:false, messagesComplete:false, failedCount:1,
+ *     failures:[{messageId:'<missing>', reason:'invalid_message_id', ...}],
+ *     notFoundMessageIds:['<missing>'], messages:[valid...]}`——
+ * 这是**已解释的单/部分显式缺失**，不应被当成「读取不完整」。
+ *
+ * 语义：
+ *   · completeKnown = res.complete / res.messagesComplete 任一为 boolean；
+ *   · completeSignalTrue = res.complete === true || res.messagesComplete === true；
+ *   · missing = res.missingMessageIds（= requested − found），notFoundSet = res.notFoundMessageIds；
+ *   · failuresExplained = 每个 failure 都有可归属 id 且该 id 在 missing 且 in notFoundSet；
+ *   · allMissingExplicit = missing>0 且全部 in notFoundSet；
+ *   · explicitMissingResolved = allMissingExplicit && failuresExplained
+ *       && (Number(res.failedCount) || 0) <= missing.length；
+ *   · incomplete：
+ *       1) !completeKnown → true（完整性字段缺失不得当完成）
+ *       2) failures 未全部解释 或（failedCount>0 且 !explicitMissingResolved）→ true
+ *       3) completeSignalTrue → false（即使 missing 不在 notFound，也按 complete 读确认 absent）
+ *       4) 否则（complete/messagesComplete 为 false）→ !explicitMissingResolved
+ *
+ * @param {object|null|undefined} res
+ * @returns {{incomplete:boolean, completeKnown:boolean, completeSignalTrue:boolean,
+ *   explicitMissingResolved:boolean, allMissingExplicit:boolean, failuresExplained:boolean,
+ *   failuresUnexplained:boolean, unexplainedMissingIds:string[], explicitMissingIds:string[],
+ *   unexplainedFailures:Array<object>, missingIds:string[], failedCount:number}}
+ */
+export function assessMget(res) {
+  const r = res && typeof res === 'object' && !Array.isArray(res) ? res : {};
+  const completeKnown = typeof r.complete === 'boolean' || typeof r.messagesComplete === 'boolean';
+  const completeSignalTrue = r.complete === true || r.messagesComplete === true;
+
+  const missing = toStringList(r.missingMessageIds);
+  const notFoundSet = new Set(toStringList(r.notFoundMessageIds));
+  const missingSet = new Set(missing);
+
+  const explicitMissingIds = missing.filter((id) => notFoundSet.has(id));
+  const unexplainedMissingIds = missing.filter((id) => !notFoundSet.has(id));
+  const allMissingExplicit = missing.length > 0 && unexplainedMissingIds.length === 0;
+
+  const failures = Array.isArray(r.failures) ? r.failures : [];
+  const unexplainedFailures = [];
+  for (const f of failures) {
+    const fid = failureIdOf(f);
+    const explained = fid !== null && missingSet.has(fid) && notFoundSet.has(fid);
+    if (!explained) unexplainedFailures.push(f);
+  }
+  const failuresExplained = unexplainedFailures.length === 0;
+  const failuresUnexplained = !failuresExplained;
+
+  const failedCount = Number(r.failedCount) || 0;
+  const explicitMissingResolved = allMissingExplicit
+    && failuresExplained
+    && failedCount <= missing.length;
+
+  let incomplete;
+  if (!completeKnown) incomplete = true;
+  else if (failuresUnexplained || (failedCount > 0 && !explicitMissingResolved)) incomplete = true;
+  else if (completeSignalTrue) incomplete = false;
+  else incomplete = !explicitMissingResolved;
+
+  return {
+    incomplete,
+    completeKnown,
+    completeSignalTrue,
+    explicitMissingResolved,
+    allMissingExplicit,
+    failuresExplained,
+    failuresUnexplained,
+    unexplainedMissingIds,
+    explicitMissingIds,
+    unexplainedFailures,
+    missingIds: missing,
+    failedCount,
+  };
+}
+
+/**
+ * mget 响应是否**披露为不完整**（基于 assessMget：完整性字段缺失 = 不完整；
+ * 已解释的显式缺失 mixed 形状 = 完整）。
  * `res` 为 null / undefined / false / 非对象 → false（不误判；调用方应另行判 res.ok）。
  *
  * @param {object|null|undefined|false} res
@@ -160,11 +260,7 @@ export function findMessageById(messages, id) {
  */
 export function isMgetIncomplete(res) {
   if (!res || typeof res !== 'object') return false;
-  if (res.complete === false || res.messagesComplete === false) return true;
-  const failed = Number(res.failedCount);
-  if (Number.isFinite(failed) && failed > 0) return true;
-  if (Array.isArray(res.failures) && res.failures.length > 0) return true;
-  return false;
+  return assessMget(res).incomplete;
 }
 
 /**
@@ -175,12 +271,13 @@ export function isMgetIncomplete(res) {
  *
  * 成功返回：
  *   `{ok:true, requested, requestedIds, messages, foundIds, missingMessageIds, complete,
- *     messagesComplete, failedCount, failures, notFoundMessageIds, raw, data, argv}`
+ *     messagesComplete, failedCount, failures, notFoundMessageIds, partial, raw, data, argv}`
  * 失败返回：
  *   `{ok:false, code, exit, message, hint?, raw, data, argv}`（classifyDwsFailure：3/4/5）。
  *
  * `missingMessageIds` = requestedIds 中不在 foundIds 的 id（按请求顺序）。
- * 完整性字段缺失如实 null（不假装 complete=true）。
+ * 完整性字段缺失如实 null（不假装 complete=true）；`partial` 宽容取 payload/data/result，缺省 null。
+ * 该结果可直接交给 assessMget(res) 判断是否真正不完整（识别已解释的显式缺失 mixed 形状）。
  *
  * @param {{msgIds?: string|string[], withReactions?: boolean, withThreads?: boolean, bin?: string, timeoutMs?: number}} [opts]
  * @returns {Promise<object>}
@@ -202,6 +299,7 @@ export async function mgetMessagesDetailed({
       failedCount: null,
       failures: [],
       notFoundMessageIds: [],
+      partial: null,
       raw: '',
       data: null,
       argv: [],
@@ -232,6 +330,7 @@ export async function mgetMessagesDetailed({
   const failures = pickArrayField(payload, 'failures');
   const notFoundRaw = pickField(payload, 'notFoundMessageIds');
   const notFoundMessageIds = Array.isArray(notFoundRaw) ? notFoundRaw : [];
+  const partial = pickFlagField(payload, 'partial');
 
   const foundIds = requestedIds.filter((id) => messages.some((m) => messageMatchesId(m, id)));
   const missingMessageIds = requestedIds.filter((id) => !foundIds.includes(id));
@@ -248,6 +347,7 @@ export async function mgetMessagesDetailed({
     failedCount,
     failures,
     notFoundMessageIds,
+    partial,
     raw: r.raw ?? '',
     data: payload,
     argv,
@@ -272,12 +372,13 @@ function includesId(list, id) {
 /**
  * 校验消息是否存在（调 mgetMessagesDetailed 单 id，默认 no-reactions/no-threads）。
  *
- * 三态（绝不把读取失败/不完整当 absent）：
+ * 三态（绝不把读取失败/完整性字段缺失当 absent）：
  *   · present：消息命中（verified:true），detail 含 `message`（原消息对象，含 conversationId 等）
  *     与顶层 `conversationId`（供 forward 校验用）以及完整 res；
- *   · absent：未找到，且 (notFoundMessageIds 显式含该 id)
- *       或 (res.ok 且 非 incomplete 且 requestedIds 含该 id)（verified:true）；
- *   · unknown：读取失败、不完整且无显式 notFound、缺少入参（verified:false），detail 带 res/error。
+ *   · absent：未找到，且 `!assessMget(res).incomplete`，且
+ *       (notFoundMessageIds 显式含该 id **或** completeSignalTrue 且 requestedIds 含该 id)（verified:true）；
+ *   · unknown：读取失败、完整性字段缺失/incomplete、无法确认、缺少入参（verified:false），
+ *     detail 带 res/error/assess（reason 区分 mget_incomplete / mget_unconfirmed）。
  *
  * @param {{messageId?: string, bin?: string, timeoutMs?: number}} [opts]
  * @returns {Promise<{verified:boolean, state:'present'|'absent'|'unknown', complete:boolean|null, detail:object}>}
@@ -299,6 +400,7 @@ export async function verifyMessagePresence({ messageId, bin, timeoutMs = DEFAUL
 
   const res = await mgetMessagesDetailed({ msgIds: [id], withReactions: false, withThreads: false, bin, timeoutMs });
   const complete = completeFlagOf(res);
+  const assess = assessMget(res);
 
   if (!res.ok) {
     return {
@@ -337,17 +439,17 @@ export async function verifyMessagePresence({ messageId, bin, timeoutMs = DEFAUL
         messagesComplete: res.messagesComplete,
         failedCount: res.failedCount,
         failures: res.failures,
+        partial: res.partial ?? null,
+        assess,
       },
     };
   }
 
   const explicitNotFound = includesId(res.notFoundMessageIds, id);
-  const incomplete = isMgetIncomplete(res);
-  const confirmedByCompleteRead = !incomplete
-    && res.ok === true
-    && includesId(res.requestedIds, id);
+  const confirmedByCompleteRead = assess.completeSignalTrue && includesId(res.requestedIds, id);
+  const absentConfirmed = !assess.incomplete && (explicitNotFound || confirmedByCompleteRead);
 
-  if (explicitNotFound || confirmedByCompleteRead) {
+  if (absentConfirmed) {
     return {
       verified: true,
       state: 'absent',
@@ -364,6 +466,8 @@ export async function verifyMessagePresence({ messageId, bin, timeoutMs = DEFAUL
         failedCount: res.failedCount,
         failures: res.failures,
         explicitNotFound,
+        partial: res.partial ?? null,
+        assess,
         reason: explicitNotFound ? 'not_found_reported' : 'complete_read_without_message',
       },
     };
@@ -383,7 +487,10 @@ export async function verifyMessagePresence({ messageId, bin, timeoutMs = DEFAUL
       messagesComplete: res.messagesComplete,
       failedCount: res.failedCount,
       failures: res.failures,
-      reason: incomplete ? 'mget_incomplete' : 'mget_unconfirmed',
+      explicitNotFound,
+      partial: res.partial ?? null,
+      assess,
+      reason: assess.incomplete ? 'mget_incomplete' : 'mget_unconfirmed',
     },
   };
 }
@@ -458,57 +565,167 @@ export function buildSendStatusArgs({ openTaskId } = {}) {
 /* ══ 转发响应提取 ══════════════════════════════════════════════════════════ */
 
 const FORWARD_MESSAGE_ID_PATHS = [
+  // data 包裹（含 result / messageRef 嵌套；result 可为数组，由 readAtPath 兼容）
   'data.messageId',
   'data.message_id',
   'data.openMessageId',
   'data.result.messageId',
+  'data.result.openMessageId',
+  'data.result.message_id',
+  'data.result.open_message_id',
   'data.result.messageRef.openMessageId',
+  'data.result.messageRef.messageId',
   'data.messageRef.openMessageId',
+  'data.messageRef.messageId',
+  // 顶层 envelope（无 data 包裹）：{success:true, result:{openMessageId,...}} / result:[...]
+  'result.messageId',
+  'result.message_id',
+  'result.openMessageId',
+  'result.open_message_id',
+  'result.messageRef.openMessageId',
+  'result.messageRef.messageId',
+  // 裸 payload / r.messageRef
   'messageRef.openMessageId',
-  // 宽容兜底：r 本身可能就是裸 payload（无 data 包裹）
+  'messageRef.messageId',
   'messageId',
   'message_id',
   'openMessageId',
-  'result.messageId',
-  'result.messageRef.openMessageId',
+  'open_message_id',
+  'msgId',
 ];
 
 const FORWARD_CONVERSATION_ID_PATHS = [
   'data.result.messageRef.openConversationId',
+  'data.result.messageRef.conversationId',
+  'data.result.openConversationId',
+  'data.result.conversationId',
+  'data.result.open_conversation_id',
+  'data.result.conversation_id',
   'data.messageRef.openConversationId',
+  'data.messageRef.conversationId',
   'data.openConversationId',
-  'messageRef.openConversationId',
+  'data.conversationId',
+  'data.open_conversation_id',
+  'data.conversation_id',
   'result.messageRef.openConversationId',
+  'result.messageRef.conversationId',
+  'result.openConversationId',
+  'result.conversationId',
+  'result.open_conversation_id',
+  'result.conversation_id',
+  'messageRef.openConversationId',
+  'messageRef.conversationId',
   'openConversationId',
+  'conversationId',
+  'open_conversation_id',
+  'conversation_id',
 ];
 
-/** 沿点路径取字符串字段；中间节点若是 JSON 字符串会尝试解析（宽容 data/raw 为字符串的情况）。 */
-function readStringAtPath(root, path) {
-  let cur = root;
-  for (const seg of path.split('.')) {
-    if (cur === undefined || cur === null) return null;
-    if (typeof cur === 'string') {
-      try {
-        cur = JSON.parse(cur.trim());
-      } catch {
-        return null;
-      }
-    }
-    if (typeof cur !== 'object') return null;
-    cur = cur[seg];
+/** 递归兜底搜索的键优先级（路径都没命中时，找第一个含这些键的对象）。 */
+const FORWARD_FALLBACK_MESSAGE_KEYS = ['openMessageId', 'messageId', 'message_id', 'open_message_id', 'msgId'];
+const FORWARD_FALLBACK_CONVERSATION_KEYS = ['openConversationId', 'conversationId', 'open_conversation_id', 'conversation_id'];
+
+function scalarToString(v) {
+  if (typeof v === 'string') {
+    const t = v.trim();
+    return t === '' ? null : v;
   }
-  if (typeof cur === 'string') {
-    const t = cur.trim();
-    return t === '' ? null : cur;
-  }
-  if (typeof cur === 'number' && Number.isFinite(cur)) return String(cur);
+  if (typeof v === 'number' && Number.isFinite(v)) return String(v);
   return null;
+}
+
+/**
+ * 沿点路径取字符串字段；中间节点若是 JSON 字符串会尝试解析（宽容 data/raw 为字符串的情况）；
+ * 遇到数组会遍历元素（取第一个命中）——兼容 `result: [{openMessageId,...}]`。
+ */
+function readAtPath(node, segs, depth = 0) {
+  if (depth > 12 || node === undefined || node === null) return null;
+  if (typeof node === 'string') {
+    let parsed;
+    try {
+      parsed = JSON.parse(node.trim());
+    } catch {
+      return null;
+    }
+    return readAtPath(parsed, segs, depth + 1);
+  }
+  if (Array.isArray(node)) {
+    for (const item of node) {
+      const v = readAtPath(item, segs, depth + 1);
+      if (v !== null) return v;
+    }
+    return null;
+  }
+  if (typeof node !== 'object') return null;
+  if (segs.length === 0) return scalarToString(node);
+  const [head, ...rest] = segs;
+  const next = node[head];
+  if (rest.length === 0) {
+    if (Array.isArray(next)) {
+      for (const item of next) {
+        const v = readAtPath(item, [], depth + 1);
+        if (v !== null) return v;
+      }
+      return null;
+    }
+    return scalarToString(next);
+  }
+  return readAtPath(next, rest, depth + 1);
+}
+
+function readStringAtPath(root, path) {
+  return readAtPath(root, path.split('.'));
 }
 
 function pickByPaths(roots, paths) {
   for (const p of paths) {
     for (const root of roots) {
       const v = readStringAtPath(root, p);
+      if (v !== null) return v;
+    }
+  }
+  return null;
+}
+
+/** 深度优先找第一个给定 key 的非空字符串值（数组/嵌套对象都遍历；防止循环引用）。 */
+function findKeyDeep(node, key, seen, depth = 0) {
+  if (depth > 12 || node === undefined || node === null) return null;
+  if (typeof node === 'string') {
+    let parsed;
+    try {
+      parsed = JSON.parse(node.trim());
+    } catch {
+      return null;
+    }
+    return findKeyDeep(parsed, key, seen, depth + 1);
+  }
+  if (typeof node !== 'object') return null;
+  if (seen.has(node)) return null;
+  seen.add(node);
+  if (Array.isArray(node)) {
+    for (const item of node) {
+      const v = findKeyDeep(item, key, seen, depth + 1);
+      if (v !== null) return v;
+    }
+    return null;
+  }
+  if (Object.prototype.hasOwnProperty.call(node, key)) {
+    const s = scalarToString(node[key]);
+    if (s !== null) return s;
+  }
+  for (const v of Object.values(node)) {
+    if (v && typeof v === 'object') {
+      const r = findKeyDeep(v, key, seen, depth + 1);
+      if (r !== null) return r;
+    }
+  }
+  return null;
+}
+
+function findDeepByKeys(roots, keys) {
+  for (const key of keys) {
+    for (const root of roots) {
+      const v = findKeyDeep(root, key, new Set(), 0);
       if (v !== null) return v;
     }
   }
@@ -541,7 +758,8 @@ function forwardRoots(r) {
 
 /**
  * 宽容提取转发响应里的 `{ messageId, conversationId }`
- * （兼容 r.data / r.data.result / messageRef 嵌套，以及 r.raw 为 JSON 串的情况）。
+ * （兼容 r.data / r.data.result / r.data.result 数组 / 顶层 result（含数组）/
+ *   messageRef 嵌套，以及 r.raw 为 JSON 串的情况；路径未命中时深度优先兜底找 id 字段）。
  * 取不到时对应字段为 null（始终返回对象，便于调用方解构）。
  *
  * @param {object|null|undefined|string} r
@@ -550,10 +768,11 @@ function forwardRoots(r) {
 export function extractForwardedMessage(r) {
   const roots = forwardRoots(r);
   if (roots.length === 0) return { messageId: null, conversationId: null };
-  return {
-    messageId: pickByPaths(roots, FORWARD_MESSAGE_ID_PATHS),
-    conversationId: pickByPaths(roots, FORWARD_CONVERSATION_ID_PATHS),
-  };
+  let messageId = pickByPaths(roots, FORWARD_MESSAGE_ID_PATHS);
+  if (messageId === null) messageId = findDeepByKeys(roots, FORWARD_FALLBACK_MESSAGE_KEYS);
+  let conversationId = pickByPaths(roots, FORWARD_CONVERSATION_ID_PATHS);
+  if (conversationId === null) conversationId = findDeepByKeys(roots, FORWARD_FALLBACK_CONVERSATION_KEYS);
+  return { messageId, conversationId };
 }
 
 /* ══ 可选辅助（CLI 预览/幂等键） ══════════════════════════════════════════ */

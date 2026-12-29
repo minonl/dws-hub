@@ -109,6 +109,7 @@ const qRepeated = (uuid = 'uuid_demo_1') => ({
       code: 1,
       message: `Request is repeated with uuid '${uuid}'`,
     },
+    sourceEcho: '敏感示例正文',
   },
 });
 
@@ -426,6 +427,72 @@ describe('runReadMessage', () => {
     expect(r3.envelope.messages).toEqual([]);
   });
 
+  test('真实显式缺失形状：混合命中 ok:true partial；单显式缺失 E_MESSAGE_NOT_FOUND；缺完整性字段空响应 E_READ_INCOMPLETE', async () => {
+    // 真实混合响应：1 命中 + 1 显式缺失（complete:false + failedCount + failures + notFound）
+    const mixed = {
+      messages: [MSG_DEMO],
+      complete: false,
+      messagesComplete: false,
+      failedCount: 1,
+      failures: [{ messageId: 'msg_gone', reason: 'invalid_message_id' }],
+      notFoundMessageIds: ['msg_gone'],
+    };
+    const f1 = makeFake({ mget: [qOk(mixed)] });
+    const r1 = await runCli(runReadMessage, f1, ['--message-id', 'msg_demo,msg_gone', '--json']);
+    expect(r1.code).toBe(0);
+    expect(r1.envelope).toMatchObject({
+      ok: true,
+      command: 'read.message',
+      requested: 2,
+      requestedIds: ['msg_demo', 'msg_gone'],
+      count: 1,
+      foundCount: 1,
+      partial: true,
+      missingMessageIds: ['msg_gone'],
+      complete: false,
+      messagesComplete: false,
+      failedCount: 1,
+      failures: [{ messageId: 'msg_gone', reason: 'invalid_message_id' }],
+      notFoundMessageIds: ['msg_gone'],
+    });
+    expect(r1.envelope.code).toBeUndefined();
+    expect(r1.envelope.messages).toEqual([MSG_DEMO]);
+    expect(r1.stderr).toContain('未找到');
+    expect(r1.stderr).not.toContain('E_READ_INCOMPLETE');
+
+    // 单显式缺失：E_MESSAGE_NOT_FOUND（不是 E_READ_INCOMPLETE）
+    const singleMissing = {
+      messages: [],
+      complete: false,
+      messagesComplete: false,
+      failedCount: 1,
+      failures: [{ messageId: 'msg_gone', reason: 'invalid_message_id' }],
+      notFoundMessageIds: ['msg_gone'],
+    };
+    const f2 = makeFake({ mget: [qOk(singleMissing)] });
+    const r2 = await runCli(runReadMessage, f2, ['--message-id', 'msg_gone', '--json']);
+    expect(r2.code).toBe(1);
+    expect(r2.envelope).toMatchObject({
+      ok: false,
+      command: 'read.message',
+      code: 'E_MESSAGE_NOT_FOUND',
+      missingMessageIds: ['msg_gone'],
+      notFoundMessageIds: ['msg_gone'],
+      foundCount: 0,
+    });
+    expect(r2.envelope.code).not.toBe('E_READ_INCOMPLETE');
+
+    // 缺失 complete/messagesComplete 字段的空响应 → E_READ_INCOMPLETE（不能当 notFound）
+    const noFields = { ok: true, messages: [] };
+    const f3 = makeFake({ mget: [qOk(noFields)] });
+    const r3 = await runCli(runReadMessage, f3, ['--message-id', 'msg_demo', '--json']);
+    expect(r3.code).toBe(1);
+    expect(r3.envelope.code).toBe('E_READ_INCOMPLETE');
+    expect(r3.envelope.code).not.toBe('E_MESSAGE_NOT_FOUND');
+    expect(r3.envelope.messages).toEqual([]);
+    expect(r3.stderr).toContain('E_READ_INCOMPLETE');
+  });
+
   test('mget 失败：auth→4 / fail→3 / 非 JSON→5 / spawn→5', async () => {
     const fa = makeFake({ mget: [qAuth()] });
     const ra = await runCli(runReadMessage, fa, ['--message-id', 'msg_demo', '--json']);
@@ -704,6 +771,65 @@ describe('runRecall', () => {
     expect(r2.stderr).toContain('E_READ_INCOMPLETE');
   });
 
+  test('预检对齐真实显式缺失形状：单显式缺失→E_MESSAGE_NOT_FOUND；缺完整性空响应→E_READ_INCOMPLETE（均零 recall）', async () => {
+    const explicitMissing = {
+      messages: [],
+      complete: false,
+      messagesComplete: false,
+      failedCount: 1,
+      failures: [{ messageId: 'msg_demo', reason: 'invalid_message_id' }],
+      notFoundMessageIds: ['msg_demo'],
+    };
+    const f1 = makeFake({ mget: [qOk(explicitMissing)] });
+    const r1 = await runCli(runRecall, f1, ['--message-id', 'msg_demo', '--yes', '--json']);
+    expect(r1.code).toBe(1);
+    expect(r1.calls.length).toBe(1);
+    expect(r1.envelope).toMatchObject({
+      ok: false,
+      command: 'recall',
+      code: 'E_MESSAGE_NOT_FOUND',
+      messageId: 'msg_demo',
+    });
+    expect(r1.envelope.code).not.toBe('E_READ_INCOMPLETE');
+    expect(r1.calls.some((c) => c.includes('+messages-recall'))).toBe(false);
+    expect(r1.stderr).toContain('E_MESSAGE_NOT_FOUND');
+
+    const noFields = { ok: true, messages: [] };
+    const f2 = makeFake({ mget: [qOk(noFields)] });
+    const r2 = await runCli(runRecall, f2, ['--message-id', 'msg_demo', '--yes', '--json']);
+    expect(r2.code).toBe(1);
+    expect(r2.calls.length).toBe(1);
+    expect(r2.envelope).toMatchObject({
+      ok: false,
+      command: 'recall',
+      code: 'E_READ_INCOMPLETE',
+    });
+    expect(r2.calls.some((c) => c.includes('+messages-recall'))).toBe(false);
+    expect(r2.stderr).toContain('E_READ_INCOMPLETE');
+  });
+
+  test('--yes 读回 absent 真实显式缺失形状 → verified:true exit0', async () => {
+    const absentReal = {
+      messages: [],
+      complete: false,
+      messagesComplete: false,
+      failedCount: 1,
+      failures: [{ messageId: 'msg_demo', reason: 'invalid_message_id' }],
+      notFoundMessageIds: ['msg_demo'],
+    };
+    const f = makeFake({
+      mget: [foundResp(), qOk(absentReal)],
+      recall: [qOk(RECALL_OK_PAYLOAD)],
+    });
+    const r = await runCli(runRecall, f, ['--message-id', 'msg_demo', '--yes', '--json']);
+    expect(r.code).toBe(0);
+    expect(r.calls.length).toBe(3);
+    expect(r.envelope.ok).toBe(true);
+    expect(r.envelope.executed).toBe(true);
+    expect(r.envelope.verify).toEqual({ verified: true, state: 'absent', complete: false });
+    expect(r.stderr).toContain('已撤回');
+  });
+
   test('--dry-run + --yes → dry-run 优先预览零 recall', async () => {
     const f = makeFake({ mget: [foundResp()] });
     const r = await runCli(runRecall, f, [
@@ -868,7 +994,10 @@ describe('runForward', () => {
   ];
   const fwdOkPayload = (messageId = 'msg_fwd_1', cid = FWD_DEST) => ({
     ok: true,
-    data: { result: { messageRef: { openMessageId: messageId, openConversationId: cid } } },
+    data: {
+      result: { messageRef: { openMessageId: messageId, openConversationId: cid } },
+      sourceEcho: '敏感示例正文',
+    },
   });
   const fwdVerifyMget = (messageId = 'msg_fwd_1', cid = FWD_DEST, text = '源消息正文示例XYZ') =>
     qOk(mgetPayload([{
@@ -924,11 +1053,14 @@ describe('runForward', () => {
       uuid: 'uuid_demo_1',
       idempotentHit: false,
       verify: { verified: true, found: true, conversationId: FWD_DEST },
-      data: fwdOkPayload(),
       argv: forwardArgv('uuid_demo_1'),
     });
-    expect(r.envelope.raw).toContain('msg_fwd_1');
+    expect(r.envelope.data).toBeUndefined();
+    expect(r.envelope.raw).toBeUndefined();
     expect(JSON.stringify(r.envelope)).not.toContain('源消息正文示例XYZ');
+    expect(JSON.stringify(r.envelope)).not.toContain('敏感示例正文');
+    expect(r.stdout).not.toContain('敏感示例正文');
+    expect(r.stderr).not.toContain('敏感示例正文');
     expect(r.stderr).toContain('读回已定位');
   });
 
@@ -955,6 +1087,9 @@ describe('runForward', () => {
     });
     expect(r.calls.some((c) => c.includes('+messages-mget'))).toBe(false);
     expect(r.stderr).toContain('--no-verify');
+    expect(r.envelope.data).toBeUndefined();
+    expect(r.envelope.raw).toBeUndefined();
+    expect(r.stdout).not.toContain('敏感示例正文');
   });
 
   test('别名 --msg-id / --src-conversation-id / --dest-conversation-id；同值重复 OK，异值 E_CONFLICT', async () => {
@@ -1024,13 +1159,15 @@ describe('runForward', () => {
       destConversationId: 'cid_demo_c',
       requestedDestConversationId: FWD_DEST,
       uuid: 'uuid_demo_1',
-      data: fwdOkPayload('msg_fwd_1', 'cid_demo_c'),
     });
+    expect(r.envelope.data).toBeUndefined();
+    expect(r.envelope.raw).toBeUndefined();
     expect(r.envelope.message).toContain('cid_demo_c');
     expect(r.envelope.message).toContain(FWD_DEST);
     expect(r.envelope.hint).toContain('--to-conversation-id');
-    expect(typeof r.envelope.raw).toBe('string');
+    expect(r.stdout).not.toContain('敏感示例正文');
     expect(r.stderr).toContain('E_FORWARD_DEST_MISMATCH');
+    expect(r.stderr).not.toContain('敏感示例正文');
   });
 
   test('读回会话不符 → E_FORWARD_DEST_MISMATCH exit1', async () => {
@@ -1052,11 +1189,56 @@ describe('runForward', () => {
     });
     expect(r.envelope.hint).toContain('--to-conversation-id');
     expect(r.envelope.message).toContain('cid_demo_c');
+    expect(r.envelope.data).toBeUndefined();
+    expect(r.envelope.raw).toBeUndefined();
     expect(r.stderr).toContain('E_FORWARD_DEST_MISMATCH');
+    expect(r.stdout).not.toContain('敏感示例正文');
+  });
+
+  test('读回 present 但缺 conversationId → verified:false found:true conversation_unknown exit0 + 警告', async () => {
+    const f = makeFake({
+      forward: [qOk(fwdOkPayload())],
+      mget: [qOk(mgetPayload([{
+        messageId: 'msg_fwd_1', openMessageId: 'msg_fwd_1', text: '源消息正文示例XYZ',
+      }]))],
+    });
+    const r = await runCli(runForward, f, [...baseArgs, '--uuid', 'uuid_demo_1', '--json']);
+    expect(r.code).toBe(0);
+    expect(r.calls.length).toBe(2);
+    expect(r.envelope).toMatchObject({
+      ok: true,
+      command: 'forward',
+      dryRun: false,
+      messageId: 'msg_fwd_1',
+      srcConversationId: FWD_SRC,
+      destConversationId: FWD_DEST,
+      requestedDestConversationId: FWD_DEST,
+      uuid: 'uuid_demo_1',
+      idempotentHit: false,
+      verify: {
+        verified: false,
+        found: true,
+        conversationId: null,
+        reason: 'conversation_unknown',
+      },
+    });
+    expect(r.envelope.verify.verified).toBe(false);
+    expect(r.stderr).toContain('读回未确认所属会话');
+    expect(r.stderr).toContain('read message');
+    expect(r.envelope.data).toBeUndefined();
+    expect(r.envelope.raw).toBeUndefined();
+    expect(r.stdout).not.toContain('敏感示例正文');
+    expect(r.stdout).not.toContain('源消息正文示例XYZ');
   });
 
   test('响应无 messageId → verified:false reason:no_message_id exit0 + 警告', async () => {
-    const f = makeFake({ forward: [qOk({ ok: true, result: { status: 'done' } })] });
+    const f = makeFake({
+      forward: [qOk({
+        ok: true,
+        result: { status: 'done' },
+        sourceEcho: '敏感示例正文',
+      })],
+    });
     const r = await runCli(runForward, f, [...baseArgs, '--uuid', 'uuid_demo_1', '--json']);
     expect(r.code).toBe(0);
     expect(r.calls.length).toBe(1);
@@ -1070,6 +1252,9 @@ describe('runForward', () => {
       idempotentHit: false,
       verify: { verified: false, reason: 'no_message_id' },
     });
+    expect(r.envelope.data).toBeUndefined();
+    expect(r.envelope.raw).toBeUndefined();
+    expect(r.stdout).not.toContain('敏感示例正文');
     expect(r.stderr).toContain('未返回 messageId');
     expect(r.stderr).toContain('read message');
   });
@@ -1089,6 +1274,9 @@ describe('runForward', () => {
     });
     expect(rAbsent.stderr).toContain('读回未定位');
     expect(rAbsent.stderr).toContain('read message');
+    expect(rAbsent.envelope.data).toBeUndefined();
+    expect(rAbsent.envelope.raw).toBeUndefined();
+    expect(rAbsent.stdout).not.toContain('敏感示例正文');
 
     const fUnknown = makeFake({
       forward: [qOk(fwdOkPayload())],
@@ -1102,6 +1290,9 @@ describe('runForward', () => {
     expect(rUnknown.calls.length).toBe(2);
     expect(rUnknown.envelope.verify).toEqual({ verified: false, found: false, state: 'unknown' });
     expect(rUnknown.stderr).toContain('读回未定位');
+    expect(rUnknown.envelope.data).toBeUndefined();
+    expect(rUnknown.envelope.raw).toBeUndefined();
+    expect(rUnknown.stdout).not.toContain('敏感示例正文');
 
     const fErr = makeFake({
       forward: [qOk(fwdOkPayload())],
@@ -1113,6 +1304,9 @@ describe('runForward', () => {
     expect(rErr.envelope.ok).toBe(true);
     expect(rErr.envelope.verify).toEqual({ verified: false, found: false, state: 'unknown' });
     expect(rErr.stderr).toContain('读回未定位');
+    expect(rErr.envelope.data).toBeUndefined();
+    expect(rErr.envelope.raw).toBeUndefined();
+    expect(rErr.stdout).not.toContain('敏感示例正文');
   });
 
   test('幂等 repeated（send 同款文案）→ idempotentHit:true 跳读回 exit0', async () => {
@@ -1133,7 +1327,11 @@ describe('runForward', () => {
       idempotentHit: true,
       verify: { skipped: 'idempotent' },
     });
-    expect(r.envelope.data.duplicated).toBe(true);
+    expect(r.envelope.data).toBeUndefined();
+    expect(r.envelope.raw).toBeUndefined();
+    expect(r.envelope.duplicated).toBeUndefined();
+    expect(r.stdout).not.toContain('敏感示例正文');
+    expect(r.stderr).not.toContain('敏感示例正文');
     expect(r.stderr).toContain('幂等命中');
     expect(r.calls.some((c) => c.includes('+messages-mget'))).toBe(false);
   });
@@ -1205,8 +1403,17 @@ describe('runForward', () => {
     expect(f.calls()).toEqual([]);
   });
 
-  test('forward dws 失败：业务拒绝→3 / auth→4 / 非 JSON→5 / spawn→5', async () => {
-    const fFail = makeFake({ forward: [qFail('转发业务拒绝示例')] });
+  test('forward dws 失败：业务拒绝→3 / auth→4 / 非 JSON→5 / spawn→5；信封不透传 raw/data/敏感正文', async () => {
+    // 真实失败响应可能回显源内容：raw 含「敏感示例正文」，失败信封不得泄漏
+    const sensitiveFailure = {
+      mode: 'fail',
+      payload: {
+        ok: false,
+        error: { category: 'api', message: '转发业务拒绝示例' },
+        sourceEcho: '敏感示例正文',
+      },
+    };
+    const fFail = makeFake({ forward: [sensitiveFailure] });
     const rFail = await runCli(runForward, fFail, [...baseArgs, '--uuid', 'uuid_demo_1', '--json']);
     expect(rFail.code).toBe(3);
     expect(rFail.calls.length).toBe(1);
@@ -1220,8 +1427,12 @@ describe('runForward', () => {
       uuid: 'uuid_demo_1',
     });
     expect(rFail.envelope.message).toContain('转发业务拒绝示例');
-    expect(rFail.envelope.data).toBeTruthy();
-    expect(typeof rFail.envelope.raw).toBe('string');
+    expect(rFail.envelope.data).toBeUndefined();
+    expect(rFail.envelope.raw).toBeUndefined();
+    expect(rFail.envelope.detail).toBeUndefined();
+    expect(rFail.stdout).not.toContain('敏感示例正文');
+    expect(JSON.stringify(rFail.envelope)).not.toContain('敏感示例正文');
+    expect(rFail.stderr).not.toContain('敏感示例正文');
     expect(rFail.stderr).toContain('E_DWS_FAILED');
 
     const fAuth = makeFake({ forward: [qAuth()] });
@@ -1230,13 +1441,20 @@ describe('runForward', () => {
     expect(rAuth.calls.length).toBe(1);
     expect(rAuth.envelope.code).toBe('E_AUTH');
     expect(rAuth.envelope.hint).toContain('dws auth status');
+    expect(rAuth.envelope.data).toBeUndefined();
+    expect(rAuth.envelope.raw).toBeUndefined();
 
-    const fNonjson = makeFake({ forward: [qNonjson()] });
+    const fNonjson = makeFake({ forward: [qNonjson('敏感示例正文 paging 1/1 ...')] });
     const rNonjson = await runCli(runForward, fNonjson, [...baseArgs, '--uuid', 'uuid_demo_1', '--json']);
     expect(rNonjson.code).toBe(5);
     expect(rNonjson.calls.length).toBe(1);
     expect(rNonjson.envelope.code).toBe('E_INTERNAL');
     expect(rNonjson.envelope.message).toContain('不是合法 JSON');
+    expect(rNonjson.envelope.data).toBeUndefined();
+    expect(rNonjson.envelope.raw).toBeUndefined();
+    expect(rNonjson.stdout).not.toContain('敏感示例正文');
+    expect(JSON.stringify(rNonjson.envelope)).not.toContain('敏感示例正文');
+    expect(rNonjson.stderr).not.toContain('敏感示例正文');
 
     const fSpawn = makeFake();
     const rSpawn = await runCli(runForward, fSpawn, [...baseArgs, '--uuid', 'uuid_demo_1', '--json'], {
@@ -1247,6 +1465,8 @@ describe('runForward', () => {
     expect(rSpawn.envelope.code).toBe('E_INTERNAL');
     expect(rSpawn.envelope.message).toContain('无法启动 dws');
     expect(rSpawn.envelope.hint).toContain('--bin');
+    expect(rSpawn.envelope.data).toBeUndefined();
+    expect(rSpawn.envelope.raw).toBeUndefined();
   });
 });
 
@@ -1378,6 +1598,95 @@ describe('runSendStatus', () => {
       nextActions: null,
       data: p4,
     });
+  });
+
+  test('真实下层形状：result.status SUCCESS + openMessageId/openConversationId 投影（含/不含 messageRef，raw/data 保留）', async () => {
+    const realPayload = {
+      contractVersion: 'im.message-send-status.v1',
+      result: {
+        status: 'SUCCESS',
+        openTaskId: 'task_demo',
+        openMessageId: 'msg_demo',
+        openConversationId: 'cid_demo_a',
+      },
+      messageRef: { openMessageId: 'msg_demo', openConversationId: 'cid_demo_a' },
+      nextActions: [],
+      success: true,
+    };
+    const f1 = makeFake({ sendStatus: [qOk(realPayload)] });
+    const r1 = await runCli(runSendStatus, f1, ['--open-task-id', 'ot_demo_1', '--json']);
+    expect(r1.code).toBe(0);
+    expect(r1.envelope).toMatchObject({
+      ok: true,
+      command: 'send.status',
+      openTaskId: 'ot_demo_1',
+      messageId: 'msg_demo',
+      conversationId: 'cid_demo_a',
+      messageRef: realPayload.messageRef,
+      sendStatus: 'SUCCESS',
+      result: realPayload.result,
+      nextActions: [],
+      data: realPayload,
+    });
+    expect(typeof r1.envelope.raw).toBe('string');
+    expect(r1.envelope.raw).toContain('im.message-send-status.v1');
+    expect(r1.stdout.trim().split('\n').length).toBe(1);
+
+    // messageRef 缺失：回退 result.openMessageId / result.openConversationId
+    const noRefPayload = {
+      contractVersion: 'im.message-send-status.v1',
+      result: {
+        status: 'SUCCESS',
+        openTaskId: 'task_demo',
+        openMessageId: 'msg_demo2',
+        openConversationId: 'cid_demo_b',
+      },
+      nextActions: ['noop'],
+      success: true,
+    };
+    const f2 = makeFake({ sendStatus: [qOk(noRefPayload)] });
+    const r2 = await runCli(runSendStatus, f2, ['--open-task-id', 'ot_demo_1', '--json']);
+    expect(r2.code).toBe(0);
+    expect(r2.envelope).toMatchObject({
+      ok: true,
+      command: 'send.status',
+      openTaskId: 'ot_demo_1',
+      messageId: 'msg_demo2',
+      conversationId: 'cid_demo_b',
+      messageRef: null,
+      sendStatus: 'SUCCESS',
+      result: noRefPayload.result,
+      nextActions: ['noop'],
+      data: noRefPayload,
+    });
+    expect(typeof r2.envelope.raw).toBe('string');
+    expect(r2.envelope.raw).toContain('msg_demo2');
+
+    // messageRef 优先于 result.open*
+    const bothPayload = {
+      ok: true,
+      messageRef: { openMessageId: 'msg_ref', openConversationId: 'cid_ref' },
+      result: {
+        status: 'SUCCESS',
+        openMessageId: 'msg_result',
+        openConversationId: 'cid_result',
+      },
+    };
+    const f3 = makeFake({ sendStatus: [qOk(bothPayload)] });
+    const r3 = await runCli(runSendStatus, f3, ['--open-task-id', 'ot_demo_1', '--json']);
+    expect(r3.code).toBe(0);
+    expect(r3.envelope.messageId).toBe('msg_ref');
+    expect(r3.envelope.conversationId).toBe('cid_ref');
+    expect(r3.envelope.sendStatus).toBe('SUCCESS');
+
+    // payload.status 回退
+    const statusPayload = { ok: true, status: 'RUNNING' };
+    const f4 = makeFake({ sendStatus: [qOk(statusPayload)] });
+    const r4 = await runCli(runSendStatus, f4, ['--open-task-id', 'ot_demo_1', '--json']);
+    expect(r4.code).toBe(0);
+    expect(r4.envelope.sendStatus).toBe('RUNNING');
+    expect(r4.envelope.messageId).toBe(null);
+    expect(r4.envelope.conversationId).toBe(null);
   });
 
   test('参数错误（缺参/空/--dry-run/--task-id/未知/位置参数）→ exit2 零 spawn', async () => {

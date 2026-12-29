@@ -8,6 +8,7 @@ import { join } from 'node:path';
 
 import {
   MAX_MGET_IDS,
+  assessMget,
   buildForwardArgs,
   buildMgetArgs,
   buildRecallArgs,
@@ -266,7 +267,7 @@ describe('mgetMessagesDetailed', () => {
     expect(res.data).toEqual(payload);
   });
 
-  test('result 嵌套形状：缺失完整性字段如实 null（不假装 true）', async () => {
+  test('result 嵌套形状：缺失完整性字段如实 null（不假装 true），partial 缺省 null', async () => {
     const payload = {
       result: {
         messages: [{ openMessageId: 'msg_r' }, { messageId: 'msg_r2' }],
@@ -283,7 +284,91 @@ describe('mgetMessagesDetailed', () => {
     expect(res.failedCount).toBe(null);
     expect(res.failures).toEqual([]);
     expect(res.notFoundMessageIds).toEqual([]);
+    expect(res.partial).toBe(null);
     expect(res.raw).toContain('msg_r');
+  });
+
+  test('partial 宽容取顶层/data/result，缺省 null', async () => {
+    const f1 = makeFake({ payload: { messages: [], partial: true, complete: true } });
+    const r1 = await mgetMessagesDetailed({ msgIds: 'msg_a', bin: f1.fake });
+    expect(r1.partial).toBe(true);
+
+    const f2 = makeFake({ payload: { data: { messages: [], partial: false, complete: true } } });
+    const r2 = await mgetMessagesDetailed({ msgIds: 'msg_a', bin: f2.fake });
+    expect(r2.partial).toBe(false);
+
+    const f3 = makeFake({ payload: { result: { messages: [], partial: true, complete: true } } });
+    const r3 = await mgetMessagesDetailed({ msgIds: 'msg_a', bin: f3.fake });
+    expect(r3.partial).toBe(true);
+
+    const f4 = makeFake({ payload: { messages: [], complete: true } });
+    const r4 = await mgetMessagesDetailed({ msgIds: 'msg_a', bin: f4.fake });
+    expect(r4.partial).toBe(null);
+  });
+
+  test('真实 mixed 形状（显式缺失已解释）：missingMessageIds=[bad]，assessMget 不算 incomplete', async () => {
+    const payload = {
+      complete: false,
+      messagesComplete: false,
+      failedCount: 1,
+      failures: [{
+        messageId: 'msg_bad', reason: 'invalid_message_id', stage: 'mget', error: 'unknown message id',
+      }],
+      notFoundMessageIds: ['msg_bad'],
+      messages: [{ messageId: 'msg_valid', conversationId: 'cid_demo', text: 'hi' }],
+      foundCount: 1,
+    };
+    const f = makeFake({ payload });
+    const res = await mgetMessagesDetailed({ msgIds: 'msg_valid,msg_bad', bin: f.fake });
+    expect(res.ok).toBe(true);
+    expect(res.messages).toEqual(payload.messages);
+    expect(res.foundIds).toEqual(['msg_valid']);
+    expect(res.missingMessageIds).toEqual(['msg_bad']);
+    expect(res.notFoundMessageIds).toEqual(['msg_bad']);
+    expect(res.partial).toBe(null);
+
+    const a = assessMget(res);
+    expect(a.incomplete).toBe(false);
+    expect(a.completeKnown).toBe(true);
+    expect(a.completeSignalTrue).toBe(false);
+    expect(a.allMissingExplicit).toBe(true);
+    expect(a.failuresExplained).toBe(true);
+    expect(a.failuresUnexplained).toBe(false);
+    expect(a.explicitMissingResolved).toBe(true);
+    expect(a.explicitMissingIds).toEqual(['msg_bad']);
+    expect(a.unexplainedMissingIds).toEqual([]);
+  });
+
+  test('真实单缺失形状（仅 missing id）：assessMget 不算 incomplete', async () => {
+    const payload = {
+      complete: false,
+      messagesComplete: false,
+      failedCount: 1,
+      failures: [{
+        messageId: 'msg_bad', reason: 'invalid_message_id', stage: 'mget', error: 'unknown message id',
+      }],
+      notFoundMessageIds: ['msg_bad'],
+      messages: [],
+      foundCount: 0,
+    };
+    const f = makeFake({ payload });
+    const res = await mgetMessagesDetailed({ msgIds: 'msg_bad', bin: f.fake });
+    expect(res.missingMessageIds).toEqual(['msg_bad']);
+    const a = assessMget(res);
+    expect(a.incomplete).toBe(false);
+    expect(a.explicitMissingResolved).toBe(true);
+    expect(a.explicitMissingIds).toEqual(['msg_bad']);
+  });
+
+  test('无 complete/messagesComplete 字段（{messages:[],ok:true}）→ assess 不算完成', async () => {
+    const f = makeFake({ payload: { messages: [], ok: true } });
+    const res = await mgetMessagesDetailed({ msgIds: 'msg_demo', bin: f.fake });
+    expect(res.complete).toBe(null);
+    expect(res.messagesComplete).toBe(null);
+    const a = assessMget(res);
+    expect(a.completeKnown).toBe(false);
+    expect(a.completeSignalTrue).toBe(false);
+    expect(a.incomplete).toBe(true);
   });
 
   test('withReactions / withThreads 透传到 argv', async () => {
@@ -363,24 +448,145 @@ describe('findMessageById', () => {
   });
 });
 
+const mixedFailure = {
+  messageId: 'msg_bad', reason: 'invalid_message_id', stage: 'mget', error: 'unknown message id',
+};
+
+describe('assessMget', () => {
+  test('mixed 显式缺失已解释：incomplete false / explicitMissingResolved true', () => {
+    const a = assessMget({
+      ok: true,
+      requestedIds: ['msg_valid', 'msg_bad'],
+      foundIds: ['msg_valid'],
+      missingMessageIds: ['msg_bad'],
+      complete: false,
+      messagesComplete: false,
+      failedCount: 1,
+      failures: [mixedFailure],
+      notFoundMessageIds: ['msg_bad'],
+    });
+    expect(a.incomplete).toBe(false);
+    expect(a.completeKnown).toBe(true);
+    expect(a.completeSignalTrue).toBe(false);
+    expect(a.allMissingExplicit).toBe(true);
+    expect(a.failuresExplained).toBe(true);
+    expect(a.failuresUnexplained).toBe(false);
+    expect(a.explicitMissingResolved).toBe(true);
+    expect(a.explicitMissingIds).toEqual(['msg_bad']);
+    expect(a.unexplainedMissingIds).toEqual([]);
+    expect(a.unexplainedFailures).toEqual([]);
+  });
+
+  test('无 complete/messagesComplete 字段 → incomplete true、completeKnown false', () => {
+    const a = assessMget({ messages: [], ok: true });
+    expect(a.completeKnown).toBe(false);
+    expect(a.completeSignalTrue).toBe(false);
+    expect(a.incomplete).toBe(true);
+
+    const a2 = assessMget({ messages: [], complete: null, messagesComplete: null, missingMessageIds: [] });
+    expect(a2.completeKnown).toBe(false);
+    expect(a2.incomplete).toBe(true);
+  });
+
+  test('complete true + failures 空 → 不 incomplete（即使 missing 不在 notFound）', () => {
+    const a = assessMget({
+      complete: true, messagesComplete: true, failedCount: 0, failures: [],
+      missingMessageIds: ['msg_demo'], notFoundMessageIds: [],
+    });
+    expect(a.completeKnown).toBe(true);
+    expect(a.completeSignalTrue).toBe(true);
+    expect(a.failuresExplained).toBe(true);
+    expect(a.incomplete).toBe(false);
+  });
+
+  test('complete true + failures 未知 id → incomplete true', () => {
+    const a = assessMget({
+      complete: true, messagesComplete: true, failedCount: 1,
+      failures: [{ messageId: 'msg_other', reason: 'invalid_message_id' }],
+      missingMessageIds: ['msg_demo'], notFoundMessageIds: ['msg_demo'],
+    });
+    expect(a.failuresExplained).toBe(false);
+    expect(a.failuresUnexplained).toBe(true);
+    expect(a.unexplainedFailures.length).toBe(1);
+    expect(a.incomplete).toBe(true);
+  });
+
+  test('failure 归属 id 兼容 openMessageId / msgId / id（string/number）', () => {
+    for (const failure of [
+      { openMessageId: 'msg_bad' },
+      { msgId: 'msg_bad' },
+      { id: 'msg_bad' },
+      { messageId: 123 },
+    ]) {
+      const id = failure.messageId ?? failure.openMessageId ?? failure.msgId ?? failure.id;
+      const a = assessMget({
+        complete: false,
+        failedCount: 1,
+        failures: [failure],
+        missingMessageIds: [String(id)],
+        notFoundMessageIds: [String(id)],
+      });
+      expect(a.failuresExplained).toBe(true);
+      expect(a.explicitMissingResolved).toBe(true);
+      expect(a.incomplete).toBe(false);
+    }
+  });
+
+  test('complete false 但 missing 未显式 notFound / failures 无法归属 → incomplete true', () => {
+    expect(assessMget({
+      complete: false, messagesComplete: false, failedCount: 0, failures: [],
+      missingMessageIds: ['msg_demo'], notFoundMessageIds: [],
+    }).incomplete).toBe(true);
+
+    expect(assessMget({
+      complete: false, messagesComplete: false, failedCount: 1,
+      failures: [{ reason: 'invalid_message_id' }],
+      missingMessageIds: ['msg_demo'], notFoundMessageIds: ['msg_demo'],
+    }).incomplete).toBe(true);
+
+    expect(assessMget({
+      complete: false, messagesComplete: false, failedCount: 2,
+      failures: [mixedFailure],
+      missingMessageIds: ['msg_bad'], notFoundMessageIds: ['msg_bad'],
+    }).incomplete).toBe(true);
+  });
+
+  test('null / 非对象安全：不抛错', () => {
+    expect(assessMget(null).incomplete).toBe(true);
+    expect(assessMget(undefined).completeKnown).toBe(false);
+    expect(assessMget(false).incomplete).toBe(true);
+  });
+});
+
 describe('isMgetIncomplete', () => {
   test('明确不完整 → true', () => {
     expect(isMgetIncomplete({ complete: false })).toBe(true);
     expect(isMgetIncomplete({ messagesComplete: false })).toBe(true);
-    expect(isMgetIncomplete({ failedCount: 1 })).toBe(true);
-    expect(isMgetIncomplete({ failedCount: '2' })).toBe(true);
-    expect(isMgetIncomplete({ failures: [{ id: 'msg_a' }] })).toBe(true);
+    expect(isMgetIncomplete({ complete: true, failedCount: 1 })).toBe(true);
+    expect(isMgetIncomplete({ complete: true, failedCount: '2' })).toBe(true);
+    expect(isMgetIncomplete({ complete: true, failures: [{ id: 'msg_a' }] })).toBe(true);
     expect(isMgetIncomplete({ complete: true, messagesComplete: true, failedCount: 0, failures: [] }))
       .toBe(false);
   });
 
-  test('缺失 / null 不算 incomplete；res 为 null/false 不误判', () => {
-    expect(isMgetIncomplete({ complete: true })).toBe(false);
+  test('完整性字段缺失 → incomplete（不再假当完成）', () => {
     expect(isMgetIncomplete({ complete: null, messagesComplete: null, failedCount: null, failures: [] }))
-      .toBe(false);
-    expect(isMgetIncomplete({})).toBe(false);
-    expect(isMgetIncomplete({ failedCount: null })).toBe(false);
-    expect(isMgetIncomplete({ failedCount: 'abc' })).toBe(false);
+      .toBe(true);
+    expect(isMgetIncomplete({ messages: [], ok: true })).toBe(true);
+    expect(isMgetIncomplete({})).toBe(true);
+    expect(isMgetIncomplete({ failedCount: null })).toBe(true);
+    expect(isMgetIncomplete({ failedCount: 'abc' })).toBe(true);
+  });
+
+  test('已解释的显式缺失 mixed 形状 → 不算 incomplete', () => {
+    expect(isMgetIncomplete({
+      complete: false, messagesComplete: false, failedCount: 1,
+      failures: [mixedFailure],
+      missingMessageIds: ['msg_bad'], notFoundMessageIds: ['msg_bad'],
+    })).toBe(false);
+  });
+
+  test('res 为 null/false 不误判', () => {
     expect(isMgetIncomplete(null)).toBe(false);
     expect(isMgetIncomplete(undefined)).toBe(false);
     expect(isMgetIncomplete(false)).toBe(false);
@@ -426,13 +632,67 @@ describe('verifyMessagePresence', () => {
     expect(r.detail.message).toBe(null);
   });
 
-  test('absent：notFoundMessageIds 显式命中（即使 complete:false 也判 absent）', async () => {
+  test('absent：notFoundMessageIds 显式命中（complete:false，无 failedCount/failures 也视为已解释缺失）', async () => {
     const f = makeFake({ payload: { messages: [], notFoundMessageIds: ['msg_demo'], complete: false } });
     const r = await verifyMessagePresence({ messageId: 'msg_demo', bin: f.fake });
     expect(r.state).toBe('absent');
     expect(r.verified).toBe(true);
     expect(r.complete).toBe(false);
     expect(r.detail.explicitNotFound).toBe(true);
+  });
+
+  test('absent：显式 notFound + complete:false + 故障已解释（真实 mixed 形状）', async () => {
+    const payload = {
+      complete: false,
+      messagesComplete: false,
+      failedCount: 1,
+      failures: [{
+        messageId: 'msg_demo', reason: 'invalid_message_id', stage: 'mget', error: 'unknown message id',
+      }],
+      notFoundMessageIds: ['msg_demo'],
+      messages: [],
+      foundCount: 0,
+    };
+    const f = makeFake({ payload });
+    const r = await verifyMessagePresence({ messageId: 'msg_demo', bin: f.fake });
+    expect(r.state).toBe('absent');
+    expect(r.verified).toBe(true);
+    expect(r.complete).toBe(false);
+    expect(r.detail.explicitNotFound).toBe(true);
+    expect(r.detail.assess.incomplete).toBe(false);
+    expect(r.detail.assess.explicitMissingResolved).toBe(true);
+  });
+
+  test('unknown：完整性字段缺失（{messages:[],ok:true}）不得判 absent/verified', async () => {
+    const f = makeFake({ payload: { messages: [], ok: true } });
+    const r = await verifyMessagePresence({ messageId: 'msg_demo', bin: f.fake });
+    expect(r.state).toBe('unknown');
+    expect(r.verified).toBe(false);
+    expect(r.complete).toBe(null);
+    expect(r.detail.reason).toBe('mget_incomplete');
+    expect(r.detail.assess.completeKnown).toBe(false);
+  });
+
+  test('absent：complete true empty + 无 notFound → absent/verified true', async () => {
+    const f = makeFake({ payload: { messages: [], complete: true, messagesComplete: true } });
+    const r = await verifyMessagePresence({ messageId: 'msg_demo', bin: f.fake });
+    expect(r.state).toBe('absent');
+    expect(r.verified).toBe(true);
+    expect(r.complete).toBe(true);
+    expect(r.detail.assess.completeSignalTrue).toBe(true);
+  });
+
+  test('unknown：complete true 但 failures 未知 id → incomplete → unknown', async () => {
+    const f = makeFake({
+      payload: {
+        messages: [], complete: true, messagesComplete: true, failedCount: 1,
+        failures: [{ messageId: 'msg_other', reason: 'invalid_message_id' }],
+      },
+    });
+    const r = await verifyMessagePresence({ messageId: 'msg_demo', bin: f.fake });
+    expect(r.state).toBe('unknown');
+    expect(r.verified).toBe(false);
+    expect(r.detail.reason).toBe('mget_incomplete');
   });
 
   test('unknown：读取失败（auth）→ 不当 absent，detail 带 res/error', async () => {
@@ -455,10 +715,11 @@ describe('verifyMessagePresence', () => {
     expect(r1.complete).toBe(false);
     expect(r1.detail.reason).toBe('mget_incomplete');
 
-    const f2 = makeFake({ payload: { messages: [], messagesComplete: false, complete: true } });
+    const f2 = makeFake({ payload: { messages: [], messagesComplete: false } });
     const r2 = await verifyMessagePresence({ messageId: 'msg_demo', bin: f2.fake });
     expect(r2.state).toBe('unknown');
     expect(r2.verified).toBe(false);
+    expect(r2.detail.reason).toBe('mget_incomplete');
 
     const f3 = makeFake({ payload: { messages: [], complete: true, failedCount: 1, failures: [{ id: 'msg_demo' }] } });
     const r3 = await verifyMessagePresence({ messageId: 'msg_demo', bin: f3.fake });
@@ -514,6 +775,66 @@ describe('extractForwardedMessage', () => {
       }),
     };
     expect(extractForwardedMessage(r)).toEqual({ messageId: 'msg_raw', conversationId: 'cid_raw' });
+  });
+
+  test('顶层 result 形状（无 data 包裹）：openMessageId / openConversationId', () => {
+    expect(extractForwardedMessage({
+      success: true,
+      result: { openMessageId: 'msg_fwd_1', openConversationId: 'cid_demo_b', openTaskId: 'ot_demo_1' },
+    })).toEqual({ messageId: 'msg_fwd_1', conversationId: 'cid_demo_b' });
+
+    expect(extractForwardedMessage({
+      success: true,
+      result: { messageId: 'msg_fwd_2', conversationId: 'cid_demo_c' },
+    })).toEqual({ messageId: 'msg_fwd_2', conversationId: 'cid_demo_c' });
+
+    expect(extractForwardedMessage({
+      result: { messageRef: { openMessageId: 'msg_fwd_3', openConversationId: 'cid_demo_d' } },
+    })).toEqual({ messageId: 'msg_fwd_3', conversationId: 'cid_demo_d' });
+  });
+
+  test('data.result 形状与 result 为数组', () => {
+    expect(extractForwardedMessage({
+      data: { result: { openMessageId: 'msg_data_r', openConversationId: 'cid_data_r' } },
+    })).toEqual({ messageId: 'msg_data_r', conversationId: 'cid_data_r' });
+
+    expect(extractForwardedMessage({
+      data: { result: [{ openMessageId: 'msg_arr_1', openConversationId: 'cid_arr_1', openTaskId: 'ot_demo_2' }] },
+    })).toEqual({ messageId: 'msg_arr_1', conversationId: 'cid_arr_1' });
+
+    expect(extractForwardedMessage({
+      data: { result: [{ messageId: 'msg_arr_2' }, { messageId: 'msg_arr_3' }] },
+    })).toEqual({ messageId: 'msg_arr_2', conversationId: null });
+
+    expect(extractForwardedMessage({
+      success: true,
+      result: [{ openMessageId: 'msg_arr_top', openConversationId: 'cid_arr_top' }],
+    })).toEqual({ messageId: 'msg_arr_top', conversationId: 'cid_arr_top' });
+  });
+
+  test('raw JSON 串形状（顶层 result / result 数组兜底）', () => {
+    expect(extractForwardedMessage({
+      raw: JSON.stringify({
+        success: true,
+        result: { openMessageId: 'msg_raw_top', openConversationId: 'cid_raw_top' },
+      }),
+    })).toEqual({ messageId: 'msg_raw_top', conversationId: 'cid_raw_top' });
+
+    expect(extractForwardedMessage(JSON.stringify({
+      data: { result: [{ openMessageId: 'msg_str_json', openConversationId: 'cid_str_json' }] },
+    }))).toEqual({ messageId: 'msg_str_json', conversationId: 'cid_str_json' });
+  });
+
+  test('路径未命中时深度优先兜底找第一个含 id 键的对象', () => {
+    expect(extractForwardedMessage({
+      success: true,
+      payload: { item: { nested: [{ openMessageId: 'msg_deep', openConversationId: 'cid_deep' }] } },
+    })).toEqual({ messageId: 'msg_deep', conversationId: 'cid_deep' });
+
+    expect(extractForwardedMessage({
+      success: true,
+      payload: { item: { messageId: 'msg_deep_m', conversationId: 'cid_deep_c' } },
+    })).toEqual({ messageId: 'msg_deep_m', conversationId: 'cid_deep_c' });
   });
 
   test('无 messageId / 空入参 → 对应字段 null（不抛错）', () => {
