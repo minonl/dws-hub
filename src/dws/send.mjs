@@ -8,21 +8,31 @@
  *   · 因此「@ 别人 = 开新链」属 L2 语义（由 anchors 建锚点决定），本文件只负责「把这条消息正确地发出去」。
  * 引用回复的 @ 由接口按引用自动带，正文不要再手写 @。
  *
- * 实测矩阵（2026-10-19，两条错误消息已撤回）：
+ * 实测矩阵（2026-10-19，两条错误消息已撤回；⚠️ 其中 reply + at 的结论已过时）：
  *   +messages-reply --markdown "<@id> …"            → ❌ 字面量，不渲染
  *   +messages-reply --content "<@id> …"（无 --at）   → ❌ 校验失败
- *   +messages-reply --content + --at-open-dingtalk-ids → ❌ 仍是字面量
+ *   +messages-reply --content + --at-open-dingtalk-ids → ❌ 仍是字面量（dws 2026-10-19 旧版本）
  *   +messages-send --markdown + --at-open-dingtalk-ids → ✅ 真 @
  *   +messages-reply（不传 at、正文不写 @）             → ✅ 接口自动 @ 被回复人
  *
+ * 实测更新（2026-12-25，dws v1.0.69 + help 说明）—— 旧「reply 禁止 --at」结论已过时：
+ *   +messages-reply --group <cid> --message-id <mid> --content "..." --at-open-dingtalk-ids <id>
+ *     → ✅ 接口自动在正文前缀补齐 `<@id>`（**无需正文占位符**，正文写了反而落字面量），
+ *        真实发送后回读渲染为 `@被回复人 @额外的人`。
+ *   · 因此 reply **允许**额外 `--at`（多个逗号分隔、去重）；hub 不手工拼 `<@id>` 前缀，直接透传；
+ *   · 发送后读回校验（只判本次 messageId）仍作为兜底：发现字面量 `<@` 立即判失败；
+ *   · 单聊（--direct）不支持 `--at`（单聊无群成员 @，回复已自动 @ 对方）；
+ *   · `--as bot` 不支持 `--at`（dws bot 群引用需要 robot-code，本 CLI 未暴露）。
+ *
  * 用法（bun/node 均可）：
  *   bun src/dws/send.mjs group  <conversationId> "<正文>" [--at <openDingTalkId>...]
- *   bun src/dws/send.mjs reply  <conversationId> <refMessageId> "<正文>" [--allow-plain-at]
+ *   bun src/dws/send.mjs reply  <conversationId> <refMessageId> "<正文>" [--at <openDingTalkId>...] [--allow-plain-at]
  *   bun src/dws/send.mjs verify <conversationId> [--limit 5]
  *
- * 硬校验（2026-11-10 加严，防「@ 不渲染 / 重复 @」事故）：
- *   · reply：**禁止 `--at`**（接口自动 @ 被回复人，传了不渲染）；
+ * 硬校验（2026-11-10 加严，2026-12-25 放开 reply --at；防「@ 不渲染 / 重复 @」事故）：
+ *   · reply：**禁止正文手写 `<@id>` 占位符**（接口自动补齐；要额外 @ 别人用 `--at`）；
  *   · reply：**禁止正文手写 `@姓名`**（会与自动 @ 叠加）—— 确需纯文本用 `--allow-plain-at`；
+ *   · reply：`--direct` / `--as bot` 不允许搭配 `--at`；
  *   · 发送后读回**只判本次 messageId**，历史消息的字面量仅提示、不判失败（避免误撤回）。
  */
 import { realpathSync } from 'node:fs';
@@ -268,13 +278,23 @@ export async function sendChat(chatId, body, { ats = [], bin, uuid, dryRun = fal
  *     两种姿势都不传 `--group`；正文同样禁止 `<@…>` 占位符（接口自动 @ 被回复人）。
  *   · `uuid` → `--idempotency-key <uuid>`（调用方幂等键；未给保留 `dws-hub-reply-<ts>` 默认）。
  *   · `as` → `--as <user|bot>`（默认 `user`，与历史调用一致）。
+ *   · `ats` → `--at-open-dingtalk-ids <a,b>`（额外 @ 群成员；dws v1.0.69 实测自动在正文前缀补齐
+ *     `<@id>`，**hub 不手工拼占位符、正文也不写**）。无 ats 时不出现该参数（保持旧 argv）。
+ *     `--direct`（单聊无群成员 @）与 `--as bot`（缺 robot-code）不允许额外 @。
  */
-export function buildSendReplyArgs(conv, refId, body, { direct = false, openDingTalkId, uuid, as = 'user', allowPlainAt = false } = {}) {
-  // 正解：**不传 at、正文不写 @** —— 接口自动 @ 被回复的人
+export function buildSendReplyArgs(conv, refId, body, { direct = false, openDingTalkId, uuid, as = 'user', allowPlainAt = false, ats = [] } = {}) {
+  const extraAts = [...new Set((ats || []).map((x) => String(x)).filter(Boolean))];
+  if (direct && extraAts.length) {
+    fail('单聊引用回复不支持 --at（单聊没有「群成员 @」，回复已自动 @ 对方）→ 去掉 --at');
+  }
+  if (as === 'bot' && extraAts.length) {
+    fail('--as bot 引用回复不支持 --at（dws bot 群引用需要 robot-code，本 CLI 未暴露）→ 去掉 --at 或改用 --as user');
+  }
+  // 正文不要写 `<@…>` 占位符：接口会自动 @ 被回复人（额外 @ 用 --at，由接口补齐占位符）；写了会显示字面量
   if (/<@[A-Za-z0-9+/=]+>/.test(body)) {
     fail(direct
       ? '单聊引用回复正文不要写 <@…> 占位符：单聊没有「群成员 @」，接口会自动 @ 被回复的人（写了会显示字面量）'
-      : '引用回复正文不要写 <@…> 占位符：接口会自动 @ 被回复的人（写了会显示字面量）');
+      : '引用回复正文不要写 <@…> 占位符：接口会自动补齐（写了会显示字面量）；要额外 @ 别人用 --at');
   }
   // 手写 @姓名 同样禁止（2026-11-10 事故：与自动 @ 叠加成「@A @A」/纯文本）
   const plainAt = findPlainMentions(body);
@@ -290,15 +310,19 @@ export function buildSendReplyArgs(conv, refId, body, { direct = false, openDing
   }
   args.push('--ref-msg-id', refId,
     '--content', body, '--idempotency-key', uuid || defaultUuid('reply'), '--yes', '--format', 'json');
+  if (extraAts.length) args.push('--at-open-dingtalk-ids', extraAts.join(','));
   return args;
 }
 
-export async function sendReply(conv, refId, body, { bin, direct = false, openDingTalkId, uuid, as = 'user', dryRun = false, allowPlainAt = false } = {}) {
+export async function sendReply(conv, refId, body, { bin, direct = false, openDingTalkId, uuid, as = 'user', dryRun = false, allowPlainAt = false, ats = [] } = {}) {
   const key = uuid || defaultUuid('reply');
-  const args = buildSendReplyArgs(conv, refId, body, { direct, openDingTalkId, uuid: key, as, allowPlainAt });
+  const args = buildSendReplyArgs(conv, refId, body, { direct, openDingTalkId, uuid: key, as, allowPlainAt, ats });
   if (dryRun) return { ok: true, dry_run: true, argv: args, uuid: key };
   const r = normalizeIdempotent(await dwsJson(args, { bin }));
-  say(direct ? '  ✓ 已单聊引用回复（自动 @ 原消息作者）' : '  ✓ 已引用回复（自动 @ 原消息作者）');
+  const extra = [...new Set((ats || []).map(String).filter(Boolean))].length;
+  say(direct
+    ? '  ✓ 已单聊引用回复（自动 @ 原消息作者）'
+    : `  ✓ 已引用回复（自动 @ 原消息作者${extra ? `，额外 @ ${extra} 人` : ''}）`);
   return r;
 }
 
@@ -334,10 +358,9 @@ async function main() {
   if (mode === 'reply') {
     const { ats, plain, flags } = parseAt(rest);
     const [conv, refId, body] = plain;
-    if (!conv || !refId || !body) fail('用法: send.mjs reply <conversationId> <refMessageId> "<正文>" [--allow-plain-at]');
-    // 引用回复不支持 --at：接口会自动 @ 被回复人，传了也不会渲染（CLI 层同样禁止，这里防绕过）
-    if (ats.length) fail('引用回复不支持 --at（接口自动 @ 被回复人；传了不渲染）→ 去掉 --at 重发');
-    const r = await sendReply(conv, refId, body, { allowPlainAt: flags.allowPlainAt });
+    if (!conv || !refId || !body) fail('用法: send.mjs reply <conversationId> <refMessageId> "<正文>" [--at <id>...] [--allow-plain-at]');
+    // dws v1.0.69 实测：--at-open-dingtalk-ids 会自动在正文前缀补齐 <@id>（正文不写占位符）
+    const r = await sendReply(conv, refId, body, { allowPlainAt: flags.allowPlainAt, ats });
     await verify(conv, { quiet: true, expectMessageId: extractMessageId(r) });
     return 0;
   }
@@ -374,7 +397,7 @@ async function main() {
   }
   console.log(`用法：
   send.mjs group  <conversationId> "<正文>" [--at <openDingTalkId>...]   # 群发（可 @，真渲染）
-  send.mjs reply  <conversationId> <refMessageId> "<正文>"              # 引用回复（自动 @ 作者）
+  send.mjs reply  <conversationId> <refMessageId> "<正文>" [--at <openDingTalkId>...]  # 引用回复（自动 @ 作者，可额外 @）
   send.mjs verify <conversationId>                                     # 读回校验字面量占位符
   send.mjs notify --reviewer-id <id> --summary "≤15 字" --url <u> [--url …] [--group <cid>] [--idempotency-key k] [--send]
   send.mjs notify --dm <openDingTalkId> --summary "≤15 字" --url <u>   # 单聊（正文无 <@id>）
